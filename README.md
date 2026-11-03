@@ -38,6 +38,42 @@ authenticated capability gateway. Durable runtime semantics remain in core.
 
 ### 1. Install
 
+#### npm (macOS, Linux, and Windows)
+
+With Node.js and npm installed, install the CLI globally so you can run it from
+any directory:
+
+```bash
+npm install -g @adaptive-agent/cli
+adaptive-agent --help
+```
+
+For a project-local installation instead, run these commands from your project
+directory:
+
+```bash
+npm install @adaptive-agent/cli
+npx adaptive-agent --help
+```
+
+A local install exposes commands in `node_modules/.bin`, which is not normally
+on your shell's `PATH`. Use `npx` rather than the full package path.
+
+If a global install succeeds but `adaptive-agent` is not found, run
+`npm prefix -g` to locate npm's global prefix. On macOS/Linux, add its `bin`
+directory to `PATH` for the current terminal:
+
+```bash
+export PATH="$(npm prefix -g)/bin:$PATH"
+adaptive-agent --help
+```
+
+To persist this on macOS/Linux, add the `export` line to `~/.zshrc` (zsh) or
+`~/.bashrc` (Bash). On Windows, add the directory printed by `npm prefix -g`
+itself to your user `Path` environment variable, then open a new terminal.
+
+#### Standalone installer (no Node.js required)
+
 macOS:
 
 ```bash
