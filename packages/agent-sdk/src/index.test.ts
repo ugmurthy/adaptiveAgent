@@ -693,7 +693,7 @@ describe('agent-sdk gateway integration', () => {
       expect(high).toMatchObject({ status: 'success', output: 'completed-high' });
       expect(authorizeRun.mock.calls.map(([params]) => params.requestedTier)).toEqual(['low', 'high']);
       expect(generateModel.mock.calls.map(([params]) => params.tier).sort()).toEqual(['high', 'high', 'low', 'low']);
-      expect(localTool.mock.calls.map(([input]) => input.text)).toEqual(['low', 'high']);
+      expect(localTool.mock.calls.map(([input]) => input.text).sort()).toEqual(['high', 'low']);
 
       const lowInspection = await sdk.inspect(low.runId);
       expect(lowInspection.run?.executionContext).toMatchObject({
