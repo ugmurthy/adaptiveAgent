@@ -27,6 +27,7 @@ detect_target() {
   esac
 
   target="$platform-$cpu"
+  [ "$target" != 'darwin-x64' ] || fail 'Intel macOS is no longer supported; macOS requires Apple Silicon (arm64)'
 }
 
 repo_slug() {

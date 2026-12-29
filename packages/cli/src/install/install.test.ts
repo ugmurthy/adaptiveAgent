@@ -12,7 +12,8 @@ import { compareSemver, resolveAssetName } from './github-release.js';
 import { renderInitReport, runInit } from './init.js';
 import { renderUninstallReport, runUninstall, uninstallExitCode } from './uninstall.js';
 import { runUpdate, updateExitCode } from './update.js';
-import { renderVersion } from './version.js';
+import { getVersionInfo, renderVersion } from './version.js';
+import manifest from '../../package.json';
 import { findChecksum, verifySha256File } from './checksum.js';
 
 const execFile = promisify(execFileCallback);
@@ -30,6 +31,7 @@ describe('install workflow helpers', () => {
 
   it('renders a stable version first line', () => {
     expect(renderVersion({ name: 'adaptive-agent', version: '0.1.0', commit: 'a1b2c3d4', target: 'darwin-arm64', repository: 'https://github.com/ugmurthy/adaptiveAgent' }).split('\n')[0]).toBe('adaptive-agent 0.1.0+a1b2c3d4');
+    expect(getVersionInfo({}).version).toBe(manifest.version);
   });
 
   it('parses and verifies checksums', async () => {
@@ -45,8 +47,17 @@ describe('install workflow helpers', () => {
   it('resolves update asset names and compares semver', () => {
     expect(resolveAssetName('v0.2.0', 'darwin', 'arm64')).toBe('adaptive-agent-v0.2.0-darwin-arm64.tar.gz');
     expect(resolveAssetName('0.2.0', 'win32', 'x64')).toBe('adaptive-agent-v0.2.0-windows-x64.zip');
+    expect(() => resolveAssetName('v0.2.0', 'darwin', 'x64')).toThrow('Intel macOS is no longer supported');
     expect(compareSemver('0.2.0', '0.2.0-preview.1')).toBe(1);
     expect(compareSemver('0.1.0+a1b2c3d4', '0.2.0')).toBe(-1);
+  });
+
+  it('rejects Intel macOS updates before contacting GitHub', async () => {
+    const fetch = vi.fn() as unknown as typeof globalThis.fetch;
+    const report = await runUpdate({ check: true, platform: 'darwin', arch: 'x64', fetch });
+    expect(report.status).toBe('failed');
+    expect(report.error).toContain('Intel macOS is no longer supported');
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('dry-runs init without creating files or directories', async () => {

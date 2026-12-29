@@ -3,12 +3,7 @@ set -eu
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 OUT_DIR="${ADAPTIVE_AGENT_RELEASE_DIR:-$ROOT_DIR/dist/release}"
-ADAPTIVE_AGENT_ENTRYPOINT="$ROOT_DIR/packages/cli/src/adaptive-agent.ts"
-TRACE_SESSION_ENTRYPOINT="$ROOT_DIR/packages/trace-session/src/trace-session.ts"
-DESKTOP_BRIDGE_ENTRYPOINT="$ROOT_DIR/packages/desktop-bridge/src/main.ts"
-BUILD_INFO="$ROOT_DIR/packages/cli/src/install/build-info.generated.ts"
-BUNDLED_ASSETS="$ROOT_DIR/packages/cli/src/install/bundled-assets.generated.ts"
-REPOSITORY="${ADAPTIVE_AGENT_REPOSITORY:-https://github.com/ugmurthy/adaptiveAgent}"
+BUNDLED_ASSETS="$OUT_DIR/work/bundled-assets.generated.ts"
 # Optional build-time assets to compile into the init `core` bundle.
 # - Agent dir: top-level *.json files. The release build injects the current
 #   init provider/model at install time, so source agent `model` fields are
@@ -26,44 +21,11 @@ fail() {
 command -v bun >/dev/null 2>&1 || fail 'bun is required'
 command -v tar >/dev/null 2>&1 || fail 'tar is required'
 
-TAG="${GITHUB_REF_NAME:-${ADAPTIVE_AGENT_RELEASE_TAG:-}}"
-if [ -z "$TAG" ]; then
-  TAG=$(git -C "$ROOT_DIR" describe --tags --exact-match 2>/dev/null || true)
-fi
-[ -n "$TAG" ] || fail 'release tag not found; set ADAPTIVE_AGENT_RELEASE_TAG or run from a tagged commit'
-case "$TAG" in
-  v[0-9]*.[0-9]*.[0-9]*) ;;
-  *) fail "release tag must look like vX.Y.Z or vX.Y.Z-preview.N: $TAG" ;;
-esac
-
-VERSION=${TAG#v}
-COMMIT=$(git -C "$ROOT_DIR" rev-parse --short=12 HEAD)
-BUILD_TIMESTAMP=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-
-ORIGINAL_BUILD_INFO=$(mktemp)
-cp "$BUILD_INFO" "$ORIGINAL_BUILD_INFO"
-ORIGINAL_BUNDLED_ASSETS=$(mktemp)
-cp "$BUNDLED_ASSETS" "$ORIGINAL_BUNDLED_ASSETS"
-restore_build_info() {
-  cp "$ORIGINAL_BUILD_INFO" "$BUILD_INFO"
-  cp "$ORIGINAL_BUNDLED_ASSETS" "$BUNDLED_ASSETS"
-  rm -f "$ORIGINAL_BUILD_INFO"
-  rm -f "$ORIGINAL_BUNDLED_ASSETS"
-}
-trap restore_build_info EXIT INT TERM
-
-write_build_info() {
-  target="$1"
-  cat > "$BUILD_INFO" <<EOF
-export const BUILD_INFO = {
-  version: '$VERSION',
-  commit: '$COMMIT',
-  target: '$target',
-  buildTimestamp: '$BUILD_TIMESTAMP',
-  repository: '$REPOSITORY',
-} as const;
-EOF
-}
+TAG=$(bun "$ROOT_DIR/scripts/release-common.ts")
+command -v zip >/dev/null 2>&1 || command -v ditto >/dev/null 2>&1 || fail 'zip or ditto is required'
+command -v shasum >/dev/null 2>&1 || command -v sha256sum >/dev/null 2>&1 || fail 'shasum or sha256sum is required'
+bun run --cwd "$ROOT_DIR/packages/gateway-protocol" build
+bun run --cwd "$ROOT_DIR/packages/gateway-client" build
 
 write_bundled_assets() {
   bun --eval '
@@ -165,23 +127,9 @@ compile_target() {
   work_dir="$OUT_DIR/work/$target"
   rm -rf "$work_dir"
   mkdir -p "$work_dir"
-  write_build_info "$target"
 
   printf 'Building %s\n' "$target"
-  bun build "$ADAPTIVE_AGENT_ENTRYPOINT" \
-    --compile \
-    --target="$bun_target" \
-    --outfile="$work_dir/$adaptive_agent_exe_name"
-
-  bun build "$TRACE_SESSION_ENTRYPOINT" \
-    --compile \
-    --target="$bun_target" \
-    --outfile="$work_dir/$trace_session_exe_name"
-
-  bun build "$DESKTOP_BRIDGE_ENTRYPOINT" \
-    --compile \
-    --target="$bun_target" \
-    --outfile="$work_dir/$desktop_bridge_exe_name"
+  bun "$ROOT_DIR/scripts/build-cli.ts" "$bun_target" "$work_dir" "$BUNDLED_ASSETS"
 
   if [ "${asset_name##*.}" = "zip" ]; then
     if command -v zip >/dev/null 2>&1; then
@@ -203,11 +151,10 @@ compile_target() {
 }
 
 rm -rf "$OUT_DIR"
-mkdir -p "$OUT_DIR"
+mkdir -p "$OUT_DIR/work"
 write_bundled_assets
 
 compile_target darwin-arm64 bun-darwin-arm64 adaptive-agent trace-session agent-runtime "adaptive-agent-$TAG-darwin-arm64.tar.gz" "adaptive-agent-runtime-$TAG-darwin-arm64.tar.gz"
-compile_target darwin-x64 bun-darwin-x64 adaptive-agent trace-session agent-runtime "adaptive-agent-$TAG-darwin-x64.tar.gz" "adaptive-agent-runtime-$TAG-darwin-x64.tar.gz"
 compile_target linux-arm64 bun-linux-arm64 adaptive-agent trace-session agent-runtime "adaptive-agent-$TAG-linux-arm64.tar.gz" "adaptive-agent-runtime-$TAG-linux-arm64.tar.gz"
 compile_target linux-x64 bun-linux-x64 adaptive-agent trace-session agent-runtime "adaptive-agent-$TAG-linux-x64.tar.gz" "adaptive-agent-runtime-$TAG-linux-x64.tar.gz"
 compile_target windows-x64 bun-windows-x64 adaptive-agent.exe trace-session.exe agent-runtime.exe "adaptive-agent-$TAG-windows-x64.zip" "adaptive-agent-runtime-$TAG-windows-x64.zip"

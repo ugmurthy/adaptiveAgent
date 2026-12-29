@@ -2,74 +2,195 @@ name: release
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      resume_run_id:
+        description: 'Failed release run whose immutable artifacts should be reused (blank builds anew)'
+        required: false
+        type: string
+
+# Serialize releases across versions, including final npm/GitHub promotion.
+concurrency:
+  group: adaptive-agent-release
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  NPM_TRUSTED_PUBLISHING_READY: ${{ vars.NPM_TRUSTED_PUBLISHING_READY }}
 
 jobs:
-  release:
-    runs-on: macos-latest
-
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
         with:
-          node-version: 22
-          registry-url: https://registry.npmjs.org
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+      - run: npm install --global npm@11.21.0
+      - name: Check release version and OIDC configuration before building
+        run: bun scripts/publish-npm-packages.ts --check
+
+      - name: Validate recovery source
+        if: inputs.resume_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESUME_RUN_ID: ${{ inputs.resume_run_id }}
+        run: |
+          [[ "$RESUME_RUN_ID" =~ ^[0-9]+$ ]] || exit 1
+          source=$(gh run view "$RESUME_RUN_ID" --json headSha,workflowName)
+          [[ $(echo "$source" | jq -r .headSha) == "$GITHUB_SHA" ]] || exit 1
+          [[ $(echo "$source" | jq -r .workflowName) == release ]] || exit 1
+      - name: Restore immutable release bundle
+        if: inputs.resume_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: dist
+          run-id: ${{ inputs.resume_run_id }}
+          github-token: ${{ github.token }}
 
       - name: Install dependencies
+        if: inputs.resume_run_id == ''
         run: bun install --frozen-lockfile
-
       - name: Build release-test dependencies
+        if: inputs.resume_run_id == ''
         run: |
           bun run --cwd packages/gateway-protocol build
           bun run --cwd packages/gateway-client build
           bun run --cwd packages/capability-gateway build
-
       - name: Run release-critical tests
+        if: inputs.resume_run_id == ''
         env:
           HOME: ${{ runner.temp }}/adaptive-agent-test-home
           ADAPTIVE_AGENT_HOME: ${{ runner.temp }}/adaptive-agent-test-home/.adaptiveAgent
         run: |
           mkdir -p "$HOME" "$ADAPTIVE_AGENT_HOME"
-          bunx --bun vitest run \
-            packages/cli/src/install/install.test.ts \
-            packages/cli/src/adaptive-agent.test.ts \
-            packages/cli/src/command-integration.test.ts \
-            packages/agent-sdk/src/index.test.ts
-
-      - name: Build release assets
-        run: ./scripts/build-release-assets.sh
-
-      - name: Smoke test macOS release asset
-        run: ./scripts/smoke-release-assets.sh
-
-      - name: Build npm packages
-        run: ./scripts/build-npm-packages.sh
-
-      - name: Smoke test npm packages
-        run: ./scripts/smoke-npm-packages.sh
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/release/*
-          generate_release_notes: true
-
-      - name: Publish npm packages
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          bun run release:test
+          bun run boundaries:test
+          bun run boundaries:check
+          bun run --cwd packages/cli test src/install/install.test.ts src/adaptive-agent.test.ts src/command-integration.test.ts
+          bun run --cwd packages/agent-sdk test src/index.test.ts
+      - name: Build and pack once
+        if: inputs.resume_run_id == ''
         run: |
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo 'NPM_TOKEN is not configured; skipping npm publish.'
-            exit 0
+          ./scripts/build-release-assets.sh
+          ./scripts/build-npm-packages.sh
+          bun scripts/publish-npm-packages.ts --prepare
+      - run: bun scripts/publish-npm-packages.ts --validate
+      - name: Retain exact artifacts before smoke tests or publishing
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: |
+            dist/release
+            dist/npm-tarballs
+          retention-days: 30
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: dist
+      - run: bun scripts/publish-npm-packages.ts --validate
+      - run: bun scripts/smoke-release.ts
+      - run: bun scripts/smoke-release.ts --npm
+
+  publish:
+    needs: [build, smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+      - run: npm install --global npm@11.21.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: dist
+      - run: bun scripts/publish-npm-packages.ts --check
+      - run: bun scripts/publish-npm-packages.ts --validate
+      - name: Stage GitHub assets without changing latest
+        shell: bash
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes
+            draft=true
           fi
-          ./scripts/publish-npm-packages.sh
+          # A completed release can be verified on retry, never overwritten.
+          if [[ "$draft" == true ]]; then
+            gh release upload "$GITHUB_REF_NAME" dist/release/* --clobber
+          fi
+          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/staged-release"
+          cmp dist/release/checksums.txt "$RUNNER_TEMP/staged-release/checksums.txt"
+          (cd "$RUNNER_TEMP/staged-release" && sha256sum -c checksums.txt)
+      - name: Publish and verify npm before promoting the installer
+        run: bun scripts/publish-npm-packages.ts
+      - name: Publish verified GitHub release
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          fi
+          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = false
+          if [[ "$GITHUB_REF_NAME" != *-* ]]; then
+            for attempt in {1..6}; do
+              latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+              [[ "$latest" == "$GITHUB_REF_NAME" ]] && break
+              sleep 5
+            done
+            test "$latest" = "$GITHUB_REF_NAME"
+          fi
+      - name: Verify the published Linux installer
+        shell: bash
+        run: |
+          ADAPTIVE_AGENT_INSTALL_DIR="$RUNNER_TEMP/install-check" \
+            ADAPTIVE_AGENT_VERSION="$GITHUB_REF_NAME" \
+            sh "$RUNNER_TEMP/staged-release/install.sh"
+          installed=$("$RUNNER_TEMP/install-check/adaptive-agent" --version --output json | jq -r .version)
+          test "$installed" = "${GITHUB_REF_NAME#v}"
+          gh release view "$GITHUB_REF_NAME" --json url,isDraft,tagName

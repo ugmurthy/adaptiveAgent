@@ -1,5 +1,8 @@
 # AdaptiveAgent
 
+For local CLI builds, trusted publishing setup, and the guarded release command,
+see [Building and releasing the CLI](RELEASING.md).
+
 ## Highlights since v0.1.48
 
 - **JEV-based agent selection:** opt-in TypeSafe JEV routing selects a capable
@@ -38,7 +41,7 @@ authenticated capability gateway. Durable runtime semantics remain in core.
 
 ### 1. Install
 
-#### npm (macOS, Linux, and Windows)
+#### npm (macOS Apple Silicon, Linux, and Windows)
 
 With Node.js and npm installed, install the CLI globally so you can run it from
 any directory:

@@ -29,7 +29,6 @@ replace_tokens() {
   sed \
     -e "s#__CLI_PACKAGE_NAME__#$(json_escape "$(package_name '')")#g" \
     -e "s#__DARWIN_ARM64_PACKAGE_NAME__#$(json_escape "$(package_name '-darwin-arm64')")#g" \
-    -e "s#__DARWIN_X64_PACKAGE_NAME__#$(json_escape "$(package_name '-darwin-x64')")#g" \
     -e "s#__LINUX_ARM64_PACKAGE_NAME__#$(json_escape "$(package_name '-linux-arm64')")#g" \
     -e "s#__LINUX_X64_PACKAGE_NAME__#$(json_escape "$(package_name '-linux-x64')")#g" \
     -e "s#__WIN32_X64_PACKAGE_NAME__#$(json_escape "$(package_name '-win32-x64')")#g" \
@@ -136,12 +135,7 @@ write_wrapper_package() {
   chmod 755 "$package_dir/bin/adaptive-agent.js" "$package_dir/bin/trace-session.js"
 }
 
-TAG="${GITHUB_REF_NAME:-${ADAPTIVE_AGENT_RELEASE_TAG:-}}"
-[ -n "$TAG" ] || fail 'release tag not found; set ADAPTIVE_AGENT_RELEASE_TAG or GITHUB_REF_NAME'
-case "$TAG" in
-  v[0-9]*.[0-9]*.[0-9]*) ;;
-  *) fail "release tag must look like vX.Y.Z or vX.Y.Z-preview.N: $TAG" ;;
-esac
+TAG=$(bun "$ROOT_DIR/scripts/release-common.ts")
 VERSION=${TAG#v}
 
 [ -f "$CLI_TEMPLATE" ] || fail "missing CLI package template: $CLI_TEMPLATE"
@@ -153,7 +147,6 @@ rm -rf "$NPM_OUT_DIR"
 mkdir -p "$NPM_OUT_DIR/.extract"
 
 copy_unix_platform_package darwin-arm64 -darwin-arm64 darwin arm64 'Adaptive Agent CLI binary for macOS arm64'
-copy_unix_platform_package darwin-x64 -darwin-x64 darwin x64 'Adaptive Agent CLI binary for macOS x64'
 copy_unix_platform_package linux-arm64 -linux-arm64 linux arm64 'Adaptive Agent CLI binary for Linux arm64'
 copy_unix_platform_package linux-x64 -linux-x64 linux x64 'Adaptive Agent CLI binary for Linux x64'
 copy_windows_platform_package
@@ -164,7 +157,6 @@ rm -rf "$NPM_OUT_DIR/.extract"
 if command -v npm >/dev/null 2>&1; then
   for dir in \
     "$NPM_OUT_DIR/cli-darwin-arm64" \
-    "$NPM_OUT_DIR/cli-darwin-x64" \
     "$NPM_OUT_DIR/cli-linux-arm64" \
     "$NPM_OUT_DIR/cli-linux-x64" \
     "$NPM_OUT_DIR/cli-win32-x64" \
