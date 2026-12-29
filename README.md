@@ -715,6 +715,48 @@ adaptive-agent recover <runId> --dry-run
 adaptive-agent recover <runId>
 ```
 
+### Inspect similar-run memory without executing tasks
+
+`memory` reads the durable SQLite/Postgres source selected by `agent.settings.json`.
+It never creates or migrates that source, loads tool handlers, calls models, opens
+attachments, or injects history into a new run. Access follows filesystem
+permissions or the configured database role; this local CLI is not a multi-tenant
+authorization service.
+
+```bash
+adaptive-agent memory status
+adaptive-agent memory search "timeout report" --agent researcher --limit 5
+adaptive-agent memory show <card-key> --output json
+```
+
+Only persisted 64-hex agent fingerprints qualify. Search defaults to the current
+workspace, selected agent, and exact current fingerprint. Explicitly broaden with
+`--all-fingerprints`; add `--all-agents` to cross agent identities, or
+`--all-workspaces` to include other/unknown historical workspaces. Use
+`--kind orchestration` for enclosing executions with contributor fingerprint maps,
+not a single-agent fingerprint claim. Internal, child, stage, and continuation
+runs supply support rather than independent hits; in-flight/interrupted runs and
+unfingerprinted content are excluded.
+
+Search indexes bounded original/effective/prepared intent, never results or whole
+transcripts. Cards retain evidence locators, native outcomes, observed errors,
+process exit codes, and input/context warnings. An exit code is not a verified
+task outcome, and a matching fingerprint does not establish equivalent inputs,
+permissions, or correctness. All cards remain inspection-only. Orchestration
+observations currently cover its final run; contributor links identify the other
+stages, and unknown descendant coverage remains visible.
+
+The index is rebuilt in memory on each invocation, with no persistent cache or
+runtime schema changes. `status` separates source coverage from selected-scope
+coverage and still reports source coverage if the current profile is unavailable.
+`show` works without historical profiles and refreshes source evidence; pass
+`--revision <source-revision>` to detect changes since an earlier search. A zero-hit
+search succeeds; unavailable sources/cards and invalid scope fail explicitly.
+Reader safety limits are 50,000 total records and 32 MiB of serialized evidence;
+exceeding either returns an error, never a silently partial index. Redaction is
+conservative and best-effort; review excerpts before sharing. Add `--settings`,
+`--cwd`, or `--output json|jsonl` as needed.
+
 ### Recover a session from an SDK or desktop host
 
 Programmatic hosts can recover ordinary runs, swarms, and saved catalog

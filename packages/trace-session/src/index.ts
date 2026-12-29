@@ -2,6 +2,8 @@ export { inspectSessionSettings } from './trace-session/data.js';
 export type { HistoricalSettingsReport, HistoricalRunSettings } from './trace-session/settings.js';
 export { createTracePostgresPool, resolveTracePostgresConfig, resolveTraceRuntimeTarget, UnsupportedTraceRuntimeError } from './db.js';
 export type { TraceConfigOptions, TracePostgresConfig, TracePostgresPool, TraceRuntimeTarget } from './db.js';
+export { readMemoryEvidence } from './memory-evidence.js';
+export type { MemoryEvidence, MemoryEvidenceRecord } from './memory-evidence.js';
 export { aggregateSessionPerformance, listRecentSessions, listSessionlessRuns, listSessionPerformance, listSessions, loadUsageForTraceTarget, traceSession } from './trace-session/data.js';
 export type { ListFilterOptions, PostgresClient, PostgresQueryResult } from './trace-session/data.js';
 export { PostgresTraceReader, SqliteTraceReader, TraceService } from './trace-session/reader.js';

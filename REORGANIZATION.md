@@ -17,7 +17,7 @@
 | --- | --- | --- |
 | core | Execution validation, runs, delegation, events, snapshots, persistence, generic durable scheduling and recovery | No SDK, CLI, desktop, or gateway host dependency |
 | agent-sdk | Profile/settings loading, discovery, agent assembly, tool registration, task preparation, selection, routing and decomposition policy | core, gateway-client |
-| cli | Arguments, terminal interactions/rendering, command dispatch, evaluation commands, installation/update and executable packaging | agent-sdk, core |
+| cli | Arguments, terminal interactions/rendering, command dispatch, evaluation commands, installation/update and executable packaging | agent-sdk, core, trace-session headless root for read-only memory evidence |
 | desktop-bridge | Desktop RPC adaptation, runtime lifecycle, event delivery, explicit CLI child integration | agent-sdk, core, gateway-client, cli for CLI integration only |
 | desktop-app | Native process/window lifecycle, attachment ownership, workbench records, submission tracking, product presentation | Versioned agent and trace sidecar protocols |
 | gateway-protocol | Transport-neutral wire contracts and input validation | None |

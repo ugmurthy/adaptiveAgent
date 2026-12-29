@@ -77,25 +77,7 @@ export class SqliteTraceReader implements TraceReader {
     catch (error) { this.db.close(); throw error; }
   }
   private validate() {
-    let rows: Array<{ version: number; name: string }>;
-    try { rows = this.db.query('select version, name from adaptive_agent_migrations order by version').all() as typeof rows; }
-    catch (e) { throw new Error(`Unsupported SQLite runtime schema in ${this.path}: adaptive_agent_migrations is missing (${message(e)}).`); }
-    if (!rows.some(row => row.version === 1 && row.name === SUPPORTED_SQLITE_RUNTIME_MIGRATIONS.get(1))) {
-      throw new Error(`Unsupported SQLite runtime schema in ${this.path}: core:001_runtime_sqlite version 1 is not installed.`);
-    }
-    for (const row of rows) {
-      const expectedName = SUPPORTED_SQLITE_RUNTIME_MIGRATIONS.get(row.version);
-      if (expectedName && row.name !== expectedName) {
-        throw new Error(`Unsupported SQLite runtime schema in ${this.path}: version ${row.version} is named ${row.name}, expected ${expectedName}.`);
-      }
-    }
-    const newestVersion = Math.max(0, ...rows.map(row => row.version));
-    if (newestVersion > SUPPORTED_SQLITE_RUNTIME_MIGRATIONS.size) {
-      throw new Error(`Unsupported newer SQLite runtime schema in ${this.path}: version ${newestVersion}.`);
-    }
-    for (const table of ['agent_runs','agent_events','run_snapshots','tool_executions','plans','plan_executions']) {
-      if (!this.db.query("select name from sqlite_master where type='table' and name=?").get(table)) throw new Error(`Unsupported SQLite runtime schema in ${this.path}: required table ${table} is missing.`);
-    }
+    validateSqliteTraceDatabase(this.db, this.path);
   }
   private tx<T>(fn: () => T): T { this.db.exec('BEGIN'); try { const out = fn(); this.db.exec('COMMIT'); return out; } catch (e) { if (this.db.inTransaction) this.db.exec('ROLLBACK'); throw e; } }
   private allRuns(): Array<DbRun & { record: Json }> { return (this.db.query('select id, session_id, root_run_id, record_json from agent_runs').all() as DbRun[]).map(r => ({...r, record: parse(r.record_json,'agent_runs',r.id,'record_json')})); }
@@ -176,6 +158,29 @@ export class SqliteTraceReader implements TraceReader {
   private delegates(ids:string[],runs:ReturnType<SqliteTraceReader['allRuns']>):DelegateRow[]{const selected=runs.filter(r=>ids.includes(r.root_run_id));return selected.filter(c=>c.record.parentRunId).map(c=>{const p=selected.find(r=>r.id===c.record.parentRunId)!, last=(id:string)=>this.db.query('select event_type,created_at,payload_json from agent_events where run_id=? order by seq desc limit 1').get(id) as Json|undefined,pe=last(p.id),ce=last(c.id);return {root_run_id:c.root_run_id,parent_run_id:p.id,parent_step_id:c.record.parentStepId??null,parent_status:p.record.status,child_run_id:c.id,snapshot_delegate_name:null,snapshot_child_run_id:null,child_delegate_name:c.record.delegateName??null,child_status:c.record.status,child_parent_run_id:p.id,child_parent_step_id:c.record.parentStepId??null,child_heartbeat_at:c.record.heartbeatAt??null,child_lease_owner:c.record.leaseOwner??null,child_lease_expires_at:c.record.leaseExpiresAt??null,child_updated_at:c.record.updatedAt??null,child_completed_at:c.record.completedAt??null,child_error_code:c.record.errorCode??c.record.error?.code??null,child_error_message:c.record.errorMessage??c.record.error?.message??null,child_result:c.record.result??null,delegate_reason:delegateReason(c.record.status),parent_last_event_type:pe?.event_type??null,parent_last_event_at:pe?.created_at??null,parent_last_event_payload:pe?parse(pe.payload_json,'agent_events',`${p.id}:last`,'payload_json'):null,child_last_event_type:ce?.event_type??null,child_last_event_at:ce?.created_at??null,child_last_event_payload:ce?parse(ce.payload_json,'agent_events',`${c.id}:last`,'payload_json'):null};});}
   private plans(ids:string[],runs:ReturnType<SqliteTraceReader['allRuns']>):PlanRow[]{const selected=runs.filter(r=>ids.includes(r.root_run_id));const out:PlanRow[]=[];for(const r of selected){const es=this.db.query('select id,plan_id,attempt,status,record_json from plan_executions where run_id=? order by attempt').all(r.id) as Json[];for(const e of es){const ex=parse(e.record_json,'plan_executions',e.id,'record_json');const p=this.db.query('select id,record_json from plans where id=?').get(e.plan_id) as Json|undefined;if(!p)continue;const plan=parse(p.record_json,'plans',p.id,'record_json');const steps=plan.steps?.length?plan.steps:[null];steps.forEach((s:any,i:number)=>out.push({root_run_id:r.root_run_id,run_id:r.id,plan_execution_id:e.id,plan_execution_status:e.status,attempt:e.attempt,current_step_id:ex.currentStepId??null,current_step_index:ex.currentStepIndex??null,replan_reason:ex.replanReason??null,plan_id:p.id,plan_goal:plan.goal??null,plan_summary:plan.summary??null,step_index:s?.index??i,step_key:s?.key??s?.id??null,title:s?.title??null,tool_name:s?.toolName??null,failure_policy:s?.onFailure??null,requires_approval:s?.requiresApproval??null}));}}return out;}
   async close(){this.db.close();}
+}
+
+/** Shared schema guard; callers own the connection and read transaction. */
+export function validateSqliteTraceDatabase(db: Database, path: string): void {
+  let rows: Array<{ version: number; name: string }>;
+  try { rows = db.query('select version, name from adaptive_agent_migrations order by version').all() as typeof rows; }
+  catch (e) { throw new Error(`Unsupported SQLite runtime schema in ${path}: adaptive_agent_migrations is missing (${message(e)}).`); }
+  if (!rows.some(row => row.version === 1 && row.name === SUPPORTED_SQLITE_RUNTIME_MIGRATIONS.get(1))) {
+    throw new Error(`Unsupported SQLite runtime schema in ${path}: core:001_runtime_sqlite version 1 is not installed.`);
+  }
+  for (const row of rows) {
+    const expectedName = SUPPORTED_SQLITE_RUNTIME_MIGRATIONS.get(row.version);
+    if (expectedName && row.name !== expectedName) {
+      throw new Error(`Unsupported SQLite runtime schema in ${path}: version ${row.version} is named ${row.name}, expected ${expectedName}.`);
+    }
+  }
+  const newestVersion = Math.max(0, ...rows.map(row => row.version));
+  if (newestVersion > SUPPORTED_SQLITE_RUNTIME_MIGRATIONS.size) {
+    throw new Error(`Unsupported newer SQLite runtime schema in ${path}: version ${newestVersion}.`);
+  }
+  for (const table of ['agent_runs','agent_events','run_snapshots','tool_executions','plans','plan_executions']) {
+    if (!db.query("select name from sqlite_master where type='table' and name=?").get(table)) throw new Error(`Unsupported SQLite runtime schema in ${path}: required table ${table} is missing.`);
+  }
 }
 
 function parse(text:string,table:string,id:string,column:string):Json { try{return JSON.parse(text);}catch(e){throw new Error(`Invalid JSON in ${table} row ${id}, column ${column}: ${message(e)}`);}}

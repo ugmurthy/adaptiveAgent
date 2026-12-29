@@ -6,6 +6,7 @@ export const ADAPTIVE_AGENT_CLI_COMMANDS = [
   'ambient',
   'retry',
   'inspect',
+  'memory',
   'resume',
   'recover',
   'continue',
@@ -37,5 +38,6 @@ export const ADAPTIVE_AGENT_CLI_SUBCOMMANDS = {
   ambient: ['start'],
   eval: ['cases', 'gaia'],
   context: ['create', 'list', 'show', 'delete'],
+  memory: ['status', 'search', 'show'],
   skill: ['prepare'],
 } as const satisfies Partial<Record<AdaptiveAgentCliCommand, readonly string[]>>;

@@ -26,6 +26,7 @@ function fixture() {
   manifest('capability-gateway', ['core']);
   manifest('gateway-client', ['core']);
   manifest('trace-session', ['agent-sdk']);
+  manifest('cli', ['agent-sdk', 'core', 'trace-session']);
   manifest('trace-workbench', ['trace-session']);
   manifest('desktop-app');
   return { root, write, manifest };
@@ -38,6 +39,7 @@ test('accepts public production edges, narrow entrypoints, local internals and e
   write('packages/agent-sdk/src/storage.bun.ts', `const host = await import('@adaptive-agent/capability-gateway');`);
   write('packages/gateway-client/src/index.ts', `import type { ModelRequest } from '@adaptive-agent/core/types';`);
   write('packages/trace-session/src/index.ts', `export { settings } from '@adaptive-agent/agent-sdk/runtime-settings';`);
+  write('packages/cli/src/memory.ts', `import { reader } from '@adaptive-agent/trace-session';`);
   write('packages/trace-workbench/src/App.svelte', `<script lang="ts">import type { TraceReport } from '@adaptive-agent/trace-session';</script>`);
   write('examples/demo.ts', `import { runtime } from '@adaptive-agent/core'; // import('not-a-workspace')`);
   expect(checkBoundaries(root)).toEqual([]);
@@ -83,12 +85,14 @@ test('enforces headless reporting, narrow runtime contracts, renderer isolation 
   const { root, write } = fixture();
   write('packages/gateway-client/src/index.ts', `import { runtime } from '@adaptive-agent/core';`);
   write('packages/trace-session/src/index.ts', `import { sdk } from '@adaptive-agent/agent-sdk';`);
+  write('packages/cli/src/memory.ts', `import { cli } from '@adaptive-agent/trace-session/cli';`);
   write('packages/trace-workbench/src/App.svelte', `<h1>Trace</h1>\n<script lang="ts">import { cli } from '@adaptive-agent/trace-session/cli';</script>`);
   write('packages/desktop-app/src/App.svelte', `<script>import { runtime } from '@adaptive-agent/core';</script>`);
   write('scripts/demo.ts', `import { runtime } from '../packages/core/src/index.js';`);
   const errors = checkBoundaries(root).join('\n');
   expect(errors).toContain('gateway-client may consume only core/types');
   expect(errors).toContain('trace may consume only agent-sdk/runtime-settings');
+  expect(errors).toContain('CLI must use the headless trace entrypoint');
   expect(errors).toContain('App.svelte:2: workbench must use the headless trace entrypoint');
   expect(errors).toContain('forbidden dependency desktop-app -> core');
   expect(errors).toContain('cross-boundary path ../packages/core/src/index.js');

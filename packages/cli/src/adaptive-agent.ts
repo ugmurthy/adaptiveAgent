@@ -53,6 +53,7 @@ import { renderInitReport, runInit, type InitProfile } from './install/init.js';
 import { renderUninstallReport, runUninstall, uninstallExitCode } from './install/uninstall.js';
 import { renderUpdateReport, runUpdate, updateExitCode } from './install/update.js';
 import { getVersionInfo, renderVersion } from './install/version.js';
+import { MEMORY_HELP_TEXT, runMemoryCommand, validateMemoryArguments } from './memory-command.js';
 import { runAgentCreate } from '@adaptive-agent/agent-sdk/agent-create';
 import { confirmAgentCreateInTerminal, renderAgentCreateReport } from './agent-create.js';
 import { promptText, promptYesNo } from './terminal-interactions.js';
@@ -171,6 +172,7 @@ Common commands:
 
 Recovery and inspection:
   inspect               Inspect a stored run and event summary
+  memory                Search and inspect fingerprint-bearing history read-only
   resume                Resume an interrupted or waiting run in place
   continue              Start a new continuation run from a failed run
   interrupt             Request interruption for an active run
@@ -709,6 +711,8 @@ function getHelpText(topic?: ManualTestCliOptions['helpTopic']): string {
       return AMBIENT_HELP_TEXT;
     case 'inspect':
       return INSPECT_HELP_TEXT;
+    case 'memory':
+      return MEMORY_HELP_TEXT;
     case 'resume':
       return RESUME_HELP_TEXT;
     case 'retry':
@@ -809,6 +813,10 @@ export async function main(argv = Bun.argv.slice(2)): Promise<number> {
 
   if (cli.command === 'context') {
     return runContextCommand(cli);
+  }
+
+  if (cli.command === 'memory') {
+    return runMemoryCommand(cli);
   }
 
   if (cli.command === 'skill') {
@@ -2762,6 +2770,26 @@ export function parseCliArgs(argv: string[]): ManualTestCliOptions {
       case '--run-id':
         options.runId = requireOptionValue(arg, argv[++index]);
         break;
+      case '--all-fingerprints':
+        if (options.command !== 'memory') throw new Error('--all-fingerprints is supported by memory only');
+        options.memoryAllFingerprints = true;
+        break;
+      case '--all-agents':
+        if (options.command !== 'memory') throw new Error('--all-agents is supported by memory only');
+        options.memoryAllAgents = true;
+        break;
+      case '--all-workspaces':
+        if (options.command !== 'memory') throw new Error('--all-workspaces is supported by memory only');
+        options.memoryAllWorkspaces = true;
+        break;
+      case '--kind':
+        if (options.command !== 'memory') throw new Error('--kind is supported by memory only');
+        options.memoryKind = parseEnumOption(arg, requireOptionValue(arg, argv[++index]), ['run', 'orchestration']);
+        break;
+      case '--revision':
+        if (options.command !== 'memory') throw new Error('--revision is supported by memory only');
+        options.memoryRevision = requireOptionValue(arg, argv[++index]);
+        break;
       case '--mode':
         options.mode = parseEnumOption(arg, requireOptionValue(arg, argv[++index]), ['chat', 'run']);
         break;
@@ -2833,6 +2861,11 @@ export function parseCliArgs(argv: string[]): ManualTestCliOptions {
         options.output = parseEnumOption(arg, requireOptionValue(arg, argv[++index]), ['pretty', 'json', 'jsonl']);
         break;
       default:
+        if (options.command === 'memory') {
+          if (arg.startsWith('-')) throw new Error(`Unknown memory option: ${arg}`);
+          options.goalArgs.push(arg);
+          break;
+        }
         if (options.command === 'run' || options.command === 'chat' || options.command === 'swarm-run' || options.command === 'ambient' || options.command === 'inspect' || options.command === 'resume' || options.command === 'retry' || options.command === 'recover' || options.command === 'continue' || options.command === 'interrupt' || options.command === 'replay' || options.command === 'agent-create' || options.command === 'context' || options.command === 'skill') {
           options.goalArgs.push(arg);
           break;
@@ -3041,6 +3074,8 @@ export function parseCliArgs(argv: string[]): ManualTestCliOptions {
   if (!options.help && options.orchestrate && options.contextRefs.length > 0) {
     throw new Error('--context-ref is not supported with --orchestrate until stage propagation semantics are defined');
   }
+
+  if (!options.help && options.command === 'memory') validateMemoryArguments(options, argv);
 
   return options;
 }
