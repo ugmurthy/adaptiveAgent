@@ -46,7 +46,7 @@ function checkEnvironment(local = false): void {
   if (Bun.semver.order(node, '22.14.0') < 0 || !npm.startsWith('11.') || Bun.semver.order(npm, '11.21.0') < 0) throw new Error('Use Node >=22.14 and npm 11.21.x or newer npm 11.x for this release.');
   if (local) {
     if (process.env.GITHUB_ACTIONS === 'true' || process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('Local release requires a native Apple Silicon Mac, outside GitHub Actions.');
-    if (Bun.version !== '1.3.10') throw new Error('Local release requires Bun 1.3.10, matching the tested workflow.');
+    if (!Bun.semver.satisfies(Bun.version, '>=1.3.10 <2.0.0')) throw new Error(`Local release requires stable Bun >=1.3.10 and <2.0.0; found ${Bun.version}. GitHub CI uses a separate pinned version.`);
     if (!authToken) throw new Error('Set NODE_AUTH_TOKEN locally to an npm granular write token for @adaptive-agent/cli-darwin-arm64. It is never uploaded to GitHub.');
     localNpm(['whoami']);
     console.log('Local npm authentication passed. Package write permission is proven only by an actual publish.');

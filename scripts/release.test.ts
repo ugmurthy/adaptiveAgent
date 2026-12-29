@@ -249,6 +249,7 @@ test.each(['2.7.9', '2.8.0-preview.10'])('publishing %s resumes identical tarbal
 
 test('local publishing requires a token and successful macOS smoke; CI cannot fill in a missing macOS package', () => {
   const f = fixture(); f.packages();
+  expect(f.execute('publish-npm-packages.ts', ['--check-local'], f.local).code).toBe(0);
   expect(f.execute('publish-npm-packages.ts', ['--check-local'], { ...f.local, NODE_AUTH_TOKEN: '' }).output).toContain('Set NODE_AUTH_TOKEN locally');
   expect(f.execute('publish-npm-packages.ts', ['--prepare']).code).toBe(0);
   expect(f.execute('publish-npm-packages.ts', ['--publish-macos'], f.local).output).toContain('Missing or stale local macOS');

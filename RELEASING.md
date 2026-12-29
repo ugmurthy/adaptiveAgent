@@ -13,8 +13,10 @@ runner or Intel macOS build is used.
 
 ## Configure the Mac and npm before releasing
 
-Use native Apple Silicon macOS, Bun **1.3.10**, Node **>=22.14**, npm **11.21.x
-or newer npm 11.x**, Git, and GitHub CLI (`gh`). Install dependencies with
+Use native Apple Silicon macOS, stable Bun **>=1.3.10 and <2.0.0**, Node
+**>=22.14**, npm **11.21.x or newer npm 11.x**, Git, and GitHub CLI (`gh`).
+GitHub CI pins Bun 1.3.10 independently; your Mac does not need that exact patch.
+Install dependencies with
 `bun install --frozen-lockfile`. The archive tools `tar`, `zip` (or `ditto`),
 and `shasum` (or `sha256sum`) must be on PATH. Cross-compilation downloads Bun
 target runtimes when needed. Sign in with `gh auth login`; your GitHub account
