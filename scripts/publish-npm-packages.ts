@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
-import { integrity, packageDirectories, registry, registryMetadata, releaseTag, repository, root, run, version } from './release-common.js';
+import { integrity, packageDirectories, registry, registryMetadata, releaseAssetNames, releaseTag, repository, root, run, version } from './release-common.js';
 
 const npmDir = resolve(process.env.ADAPTIVE_AGENT_NPM_DIR ?? resolve(root, 'dist/npm'));
 const releaseDir = resolve(process.env.ADAPTIVE_AGENT_RELEASE_DIR ?? resolve(root, 'dist/release'));
@@ -9,9 +9,12 @@ const bundleDir = resolve(process.env.ADAPTIVE_AGENT_BUNDLE_DIR ?? resolve(root,
 const manifestPath = resolve(bundleDir, 'release-manifest.json');
 const tag = releaseTag();
 const names = packageDirectories.map((directory) => `@adaptive-agent/${directory}`);
-const assetNames = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'windows-x64'].flatMap((target) =>
-  ['', '-runtime'].map((suffix) => `adaptive-agent${suffix}-${tag}-${target}.${target === 'windows-x64' ? 'zip' : 'tar.gz'}`),
-).concat(['install.sh', 'install.ps1', 'checksums.txt']);
+const assetNames = releaseAssetNames(tag);
+// Only the explicit local npm calls receive this credential, never tests or gh.
+const authToken = process.env.NODE_AUTH_TOKEN;
+const legacyToken = process.env.NPM_TOKEN;
+delete process.env.NODE_AUTH_TOKEN;
+delete process.env.NPM_TOKEN;
 
 interface ReleaseManifest {
   version: string;
@@ -19,18 +22,42 @@ interface ReleaseManifest {
   commit: string;
   assets: Record<string, string>;
   packages: { name: string; filename: string; integrity: string }[];
+  macosSmoke?: { archive: string; runtime: string; nativePackage: string; wrapper: string };
 }
 
-function checkEnvironment(): void {
+function localNpm(args: string[]): void {
+  const scratch = resolve(root, '.amp/in/orb-backup');
+  mkdirSync(scratch, { recursive: true });
+  const directory = mkdtempSync(resolve(scratch, 'npm-auth-'));
+  const config = resolve(directory, '.npmrc');
+  // The file contains a reference, not the token itself.
+  writeFileSync(config, '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n', { mode: 0o600 });
+  try {
+    run(['npm', ...args, '--registry', registry, '--userconfig', config], {
+      cwd: directory, capture: true,
+      env: { ...process.env, NODE_AUTH_TOKEN: authToken, NPM_CONFIG_PROVENANCE: 'false' },
+    });
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+}
+
+function checkEnvironment(local = false): void {
+  const node = run(['node', '--version'], { capture: true }).replace(/^v/, '');
+  const npm = run(['npm', '--version'], { capture: true });
+  if (Bun.semver.order(node, '22.14.0') < 0 || !npm.startsWith('11.') || Bun.semver.order(npm, '11.21.0') < 0) throw new Error('Use Node >=22.14 and npm 11.21.x or newer npm 11.x for this release.');
+  if (local) {
+    if (process.env.GITHUB_ACTIONS === 'true' || process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('Local release requires a native Apple Silicon Mac, outside GitHub Actions.');
+    if (Bun.version !== '1.3.10') throw new Error('Local release requires Bun 1.3.10, matching the tested workflow.');
+    if (!authToken) throw new Error('Set NODE_AUTH_TOKEN locally to an npm granular write token for @adaptive-agent/cli-darwin-arm64. It is never uploaded to GitHub.');
+    localNpm(['whoami']);
+    console.log('Local npm authentication passed. Package write permission is proven only by an actual publish.');
+    return;
+  }
   if (process.env.GITHUB_ACTIONS !== 'true' || process.env.GITHUB_REPOSITORY !== repository || process.env.GITHUB_REF_TYPE !== 'tag') {
     throw new Error('Publishing is allowed only from this repository\'s GitHub Actions release tag workflow. Use bun run release locally.');
   }
-  if (process.env.NPM_TRUSTED_PUBLISHING_READY !== 'true') throw new Error('Configure trusted publishing for all five npm packages, then set the GitHub variable NPM_TRUSTED_PUBLISHING_READY=true. See RELEASING.md.');
+  if (process.env.NPM_TRUSTED_PUBLISHING_READY !== 'true') throw new Error('Configure trusted publishing for the four GitHub-managed npm packages, then set the GitHub variable NPM_TRUSTED_PUBLISHING_READY=true. See RELEASING.md.');
   if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL || !process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) throw new Error('Missing GitHub OIDC credentials. Grant the release job id-token: write.');
-  if (process.env.NODE_AUTH_TOKEN || process.env.NPM_TOKEN) throw new Error('Unset NODE_AUTH_TOKEN and NPM_TOKEN: this release uses npm trusted publishing, without a token fallback.');
-  const node = run(['node', '--version'], { capture: true }).replace(/^v/, '');
-  const npm = run(['npm', '--version'], { capture: true });
-  if (Bun.semver.order(node, '22.14.0') < 0 || Bun.semver.order(npm, '11.21.0') < 0) throw new Error('Trusted publishing and dist-tag promotion require Node >=22.14 and npm >=11.21. Use the pinned workflow versions.');
+  if (authToken || legacyToken) throw new Error('Unset NODE_AUTH_TOKEN and NPM_TOKEN in GitHub: CI uses npm trusted publishing, without a token fallback.');
   if (run(['git', 'rev-parse', `${tag}^{commit}`], { capture: true }) !== run(['git', 'rev-parse', 'HEAD'], { capture: true })) throw new Error('Release tag does not point to the checked-out commit.');
   console.log(`Release preflight passed for ${tag}. npm publisher permissions are proven only by an actual publish.`);
 }
@@ -97,6 +124,19 @@ function validateBundle(): ReleaseManifest {
   return manifest;
 }
 
+function macosEvidence(manifest: ReleaseManifest): NonNullable<ReleaseManifest['macosSmoke']> {
+  return {
+    archive: manifest.assets[`adaptive-agent-${tag}-darwin-arm64.tar.gz`]!,
+    runtime: manifest.assets[`adaptive-agent-runtime-${tag}-darwin-arm64.tar.gz`]!,
+    nativePackage: manifest.packages[0]!.integrity,
+    wrapper: manifest.packages.at(-1)!.integrity,
+  };
+}
+
+function requireMacosSmoke(manifest: ReleaseManifest): void {
+  if (JSON.stringify(manifest.macosSmoke) !== JSON.stringify(macosEvidence(manifest))) throw new Error('Missing or stale local macOS archive/runtime/npm smoke evidence. Run the local release command on your Mac.');
+}
+
 async function verifyPublished(item: ReleaseManifest['packages'][number], wait: boolean): Promise<boolean> {
   for (let attempt = 0; attempt < (wait ? 8 : 1); attempt++) {
     const metadata = await registryMetadata(item.name, version);
@@ -110,37 +150,71 @@ async function verifyPublished(item: ReleaseManifest['packages'][number], wait: 
   return false;
 }
 
-async function publish(): Promise<void> {
-  checkEnvironment();
+async function publish(local = false, promote = false): Promise<void> {
+  checkEnvironment(local);
   const manifest = validateBundle();
+  requireMacosSmoke(manifest);
   // Check every existing version before making any write, including retries.
   const existing = await Promise.all(manifest.packages.map((item) => verifyPublished(item, false)));
+  if (!local && !existing[0]) throw new Error('The macOS package must already be published locally with matching integrity. CI never publishes it.');
+  if (promote) {
+    if (!existing.every(Boolean)) throw new Error('Every exact npm package must exist before macOS promotion.');
+    const runId = process.env.ADAPTIVE_AGENT_RELEASE_RUN_ID;
+    if (!runId || !/^\d+$/.test(runId)) throw new Error('macOS promotion requires the successful GitHub release run ID.');
+    const result = JSON.parse(run(['gh', 'run', 'view', runId, '--repo', repository, '--json', 'headSha,workflowName,status,conclusion'], { capture: true }));
+    if (result.workflowName !== 'release' || result.status !== 'completed' || result.conclusion !== 'success' || result.headSha !== manifest.commit) throw new Error('GitHub must successfully finish this exact release commit before macOS promotion.');
+  }
   for (const [index, item] of manifest.packages.entries()) {
-    if (!existing[index]) run(['npm', 'publish', resolve(bundleDir, item.filename), '--access', 'public', '--tag', `release-${version.replaceAll('.', '-')}`, '--registry', registry]);
+    if (promote) break;
+    if (local && index !== 0) continue;
+    if (!existing[index]) {
+      const args = ['publish', resolve(bundleDir, item.filename), '--ignore-scripts', '--provenance=false', '--access', 'public', '--tag', `release-${version.replaceAll('.', '-')}`];
+      if (local) localNpm(args);
+      else run(['npm', ...args, '--registry', registry], { capture: true });
+    }
     await verifyPublished(item, true);
   }
+  if (local && !promote) { console.log(`macOS npm package verified at ${version}; latest/preview remains unchanged until GitHub completes the other platforms.`); return; }
   // Nothing reaches latest/preview until every exact platform version is visible.
   const channel = version.includes('-') ? 'preview' : 'latest';
+  const promotePackages = local ? manifest.packages.slice(0, 1) : manifest.packages.slice(1);
   for (const item of manifest.packages) {
     const metadata = await registryMetadata(item.name);
     const current = (metadata?.['dist-tags'] as Record<string, string> | undefined)?.[channel];
     if (current && Bun.semver.order(current, version) > 0) throw new Error(`Refusing to move ${item.name}'s ${channel} backward from ${current} to ${version}.`);
   }
-  for (const item of manifest.packages) run(['npm', 'dist-tag', 'add', `${item.name}@${version}`, channel, '--registry', registry]);
-  for (const item of manifest.packages) {
+  for (const item of promotePackages) {
+    const args = ['dist-tag', 'add', `${item.name}@${version}`, channel];
+    if (local) localNpm(args);
+    else run(['npm', ...args, '--registry', registry], { capture: true });
+  }
+  for (const item of promotePackages) {
     const metadata = await registryMetadata(item.name);
     if ((metadata?.['dist-tags'] as Record<string, string> | undefined)?.[channel] !== version) throw new Error(`${item.name}'s ${channel} promotion is not visible. Resume this release.`);
   }
-  console.log(`All five npm packages verified and promoted to ${channel} at ${version}.`);
+  console.log(`${local ? 'Local macOS package' : 'GitHub-managed packages'} verified and promoted to ${channel} at ${version}.`);
 }
 
 try {
   switch (process.argv[2]) {
     case '--check': checkEnvironment(); break;
+    case '--check-local': checkEnvironment(true); break;
     case '--prepare': prepare(); break;
     case '--validate': validateBundle(); console.log(`Retained artifacts verified for ${tag}.`); break;
+    case '--macos-smoke': {
+      checkEnvironment(true);
+      const manifest = validateBundle();
+      run(['bun', 'scripts/smoke-release.ts']);
+      run(['bun', 'scripts/smoke-release.ts', '--npm']);
+      manifest.macosSmoke = macosEvidence(manifest);
+      writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+      break;
+    }
+    case '--publish-macos': await publish(true); break;
+    case '--promote-macos': await publish(true, true); break;
+    case '--validate-macos': requireMacosSmoke(validateBundle()); break;
     case undefined: await publish(); break;
-    default: throw new Error('Usage: bun scripts/publish-npm-packages.ts [--check|--prepare|--validate]');
+    default: throw new Error('Usage: bun scripts/publish-npm-packages.ts [--check|--check-local|--prepare|--validate|--macos-smoke|--publish-macos|--promote-macos|--validate-macos]');
   }
 } catch (error) {
   console.error(`release: ${(error as Error).message}`);

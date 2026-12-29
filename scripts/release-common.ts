@@ -8,6 +8,16 @@ export const registry = 'https://registry.npmjs.org';
 export const packageDirectories = ['cli-darwin-arm64', 'cli-linux-arm64', 'cli-linux-x64', 'cli-win32-x64', 'cli'] as const;
 export const version: string = JSON.parse(readFileSync(resolve(root, 'packages/cli/package.json'), 'utf8')).version;
 
+export function releaseAssetNames(tag: string): string[] {
+  return ['darwin-arm64', 'linux-arm64', 'linux-x64', 'windows-x64'].flatMap((target) =>
+    ['', '-runtime'].map((suffix) => `adaptive-agent${suffix}-${tag}-${target}.${target === 'windows-x64' ? 'zip' : 'tar.gz'}`),
+  ).concat(['install.sh', 'install.ps1', 'checksums.txt']);
+}
+
+export function sha256(data: Uint8Array): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
 export function validVersion(value: string): boolean {
   return /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/.test(value);
 }

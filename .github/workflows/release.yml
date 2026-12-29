@@ -1,13 +1,11 @@
 name: release
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
-      resume_run_id:
-        description: 'Failed release run whose immutable artifacts should be reused (blank builds anew)'
-        required: false
+      bundle_sha256:
+        description: 'SHA-256 of the immutable local bundle staged on this release tag'
+        required: true
         type: string
 
 # Serialize releases across versions, including final npm/GitHub promotion.
@@ -20,14 +18,16 @@ permissions:
 
 env:
   NPM_TRUSTED_PUBLISHING_READY: ${{ vars.NPM_TRUSTED_PUBLISHING_READY }}
+  ADAPTIVE_AGENT_BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
+  # Binaries are built on the maintainer's Mac, not by a CI build.
+  NPM_CONFIG_PROVENANCE: 'false'
 
 jobs:
-  build:
-    runs-on: macos-15
-    timeout-minutes: 30
+  import:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
-      actions: read
       id-token: write
     steps:
       - uses: actions/checkout@v4
@@ -40,56 +40,12 @@ jobs:
         with:
           node-version: '24.16.0'
       - run: npm install --global npm@11.21.0
-      - name: Check release version and OIDC configuration before building
+      - name: Check release tag and OIDC configuration
         run: bun scripts/publish-npm-packages.ts --check
-
-      - name: Validate recovery source
-        if: inputs.resume_run_id != ''
+      - name: Import the pinned local bundle
         env:
           GH_TOKEN: ${{ github.token }}
-          RESUME_RUN_ID: ${{ inputs.resume_run_id }}
-        run: |
-          [[ "$RESUME_RUN_ID" =~ ^[0-9]+$ ]] || exit 1
-          source=$(gh run view "$RESUME_RUN_ID" --json headSha,workflowName)
-          [[ $(echo "$source" | jq -r .headSha) == "$GITHUB_SHA" ]] || exit 1
-          [[ $(echo "$source" | jq -r .workflowName) == release ]] || exit 1
-      - name: Restore immutable release bundle
-        if: inputs.resume_run_id != ''
-        uses: actions/download-artifact@v4
-        with:
-          name: release-bundle
-          path: dist
-          run-id: ${{ inputs.resume_run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Install dependencies
-        if: inputs.resume_run_id == ''
-        run: bun install --frozen-lockfile
-      - name: Build release-test dependencies
-        if: inputs.resume_run_id == ''
-        run: |
-          bun run --cwd packages/gateway-protocol build
-          bun run --cwd packages/gateway-client build
-          bun run --cwd packages/capability-gateway build
-      - name: Run release-critical tests
-        if: inputs.resume_run_id == ''
-        env:
-          HOME: ${{ runner.temp }}/adaptive-agent-test-home
-          ADAPTIVE_AGENT_HOME: ${{ runner.temp }}/adaptive-agent-test-home/.adaptiveAgent
-        run: |
-          mkdir -p "$HOME" "$ADAPTIVE_AGENT_HOME"
-          bun run release:test
-          bun run boundaries:test
-          bun run boundaries:check
-          bun run --cwd packages/cli test src/install/install.test.ts src/adaptive-agent.test.ts src/command-integration.test.ts
-          bun run --cwd packages/agent-sdk test src/index.test.ts
-      - name: Build and pack once
-        if: inputs.resume_run_id == ''
-        run: |
-          ./scripts/build-release-assets.sh
-          ./scripts/build-npm-packages.sh
-          bun scripts/publish-npm-packages.ts --prepare
-      - run: bun scripts/publish-npm-packages.ts --validate
+        run: bun scripts/release-bundle.ts --import
       - name: Retain exact artifacts before smoke tests or publishing
         uses: actions/upload-artifact@v4
         with:
@@ -101,12 +57,12 @@ jobs:
           if-no-files-found: error
 
   smoke:
-    needs: build
+    needs: import
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -120,12 +76,12 @@ jobs:
         with:
           name: release-bundle
           path: dist
-      - run: bun scripts/publish-npm-packages.ts --validate
+      - run: bun scripts/publish-npm-packages.ts --validate-macos
       - run: bun scripts/smoke-release.ts
       - run: bun scripts/smoke-release.ts --npm
 
   publish:
-    needs: [build, smoke]
+    needs: [import, smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -149,7 +105,7 @@ jobs:
           name: release-bundle
           path: dist
       - run: bun scripts/publish-npm-packages.ts --check
-      - run: bun scripts/publish-npm-packages.ts --validate
+      - run: bun scripts/publish-npm-packages.ts --validate-macos
       - name: Stage GitHub assets without changing latest
         shell: bash
         run: |
@@ -163,7 +119,8 @@ jobs:
           if [[ "$draft" == true ]]; then
             gh release upload "$GITHUB_REF_NAME" dist/release/* --clobber
           fi
-          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/staged-release"
+          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/staged-release" \
+            --pattern 'adaptive-agent-*' --pattern 'install.*' --pattern checksums.txt
           cmp dist/release/checksums.txt "$RUNNER_TEMP/staged-release/checksums.txt"
           (cd "$RUNNER_TEMP/staged-release" && sha256sum -c checksums.txt)
       - name: Publish and verify npm before promoting the installer

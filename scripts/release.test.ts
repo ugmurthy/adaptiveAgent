@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { root } from './release-common.js';
 
@@ -13,13 +13,13 @@ function fixture(version = '2.7.9') {
   const path = mkdtempSync(resolve(base, 'release-test-'));
   fixtures.push(path);
   const write = (name: string, data: string) => { mkdirSync(dirname(resolve(path, name)), { recursive: true }); writeFileSync(resolve(path, name), data); };
-  for (const file of ['release.ts', 'release-common.ts', 'publish-npm-packages.ts']) {
+  for (const file of ['release.ts', 'release-common.ts', 'publish-npm-packages.ts', 'release-bundle.ts']) {
     mkdirSync(resolve(path, 'scripts'), { recursive: true });
     cpSync(resolve(root, 'scripts', file), resolve(path, 'scripts', file));
   }
   write('packages/cli/package.json', JSON.stringify({ name: '@adaptive-agent/cli', version }));
   write('bun.lock', 'fixture workspace version');
-  write('.gitignore', 'dist/\nstate.json\nmock.ts\n');
+  write('.gitignore', 'dist/\nremote/\nstate.json\nmock.ts\n');
   const git = (...args: string[]) => {
     const result = Bun.spawnSync(['git', ...args], { cwd: path, stdout: 'pipe', stderr: 'pipe' });
     if (result.exitCode) throw new Error(result.stderr.toString());
@@ -37,7 +37,12 @@ function fixture(version = '2.7.9') {
   save({ calls: [], published: {}, tags: {}, known: Object.fromEntries(names.map((name, index) => [name, index === 1 ? '2.7.11' : '2.7.10'])) });
   // Stub service and process boundaries, not release logic. An unrecognized write fails closed.
   write('mock.ts', `
-    import { readFileSync, writeFileSync } from 'node:fs';
+    import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+    import { resolve } from 'node:path';
+    if (process.env.RELEASE_TEST_MAC === 'true') {
+      Object.defineProperty(process, 'platform', {value: 'darwin'});
+      Object.defineProperty(process, 'arch', {value: 'arm64'});
+    }
     const path = ${JSON.stringify(statePath)};
     const load = () => JSON.parse(readFileSync(path, 'utf8'));
     const save = (value) => writeFileSync(path, JSON.stringify(value));
@@ -46,11 +51,32 @@ function fixture(version = '2.7.9') {
     Bun.spawnSync = (argv, options) => {
       const args = Array.isArray(argv) ? argv : argv.cmd;
       const state = load();
+      if (options?.env?.NODE_AUTH_TOKEN && args[0] !== 'npm' && !args.some(arg => ['--check-local', '--macos-smoke', '--publish-macos', '--promote-macos', 'resume'].includes(arg))) {
+        state.credentialLeak = true; save(state);
+      }
       if (args[0] === 'gh') {
         if (args[1] === 'repo') return result(JSON.stringify({nameWithOwner: 'ugmurthy/adaptiveAgent', defaultBranchRef: {name: 'main'}}));
         if (args[1] === 'variable') return result(JSON.stringify(state.notReady ? [] : [{name: 'NPM_TRUSTED_PUBLISHING_READY', value: 'true'}]));
-        if (args[1] === 'api') return result(state.protected ? 'true' : 'false');
+        if (args[1] === 'api') return args.includes('--slurp') ? result(JSON.stringify([state.release ? [state.release] : []])) : result(state.protected ? 'true' : 'false');
         if (args[1] === 'auth') return result();
+        state.calls.push(args); save(state);
+        if (args[1] === 'workflow') return result();
+        if (args[1] === 'run') {
+          if (args[2] === 'list') return result(JSON.stringify([{databaseId: 123, headSha: ${JSON.stringify(commit)}, createdAt: new Date().toISOString()}]));
+          if (args[2] === 'watch') return result('', state.ciFailure ? 1 : 0);
+          if (args[2] === 'view') return result(JSON.stringify({workflowName: 'release', headSha: state.wrongCiCommit ? 'different' : ${JSON.stringify(commit)}, status: 'completed', conclusion: state.ciFailure ? 'failure' : 'success'}));
+        }
+        if (args[1] === 'release') {
+          const name = 'release-bundle-v${version}.tar.gz';
+          const remote = ${JSON.stringify(resolve(path, 'remote'))};
+          mkdirSync(remote, {recursive: true});
+          if (args[2] === 'create') {state.release = {tag_name: 'v${version}', draft: true, assets: []}; save(state); return result();}
+          if (args[2] === 'upload') {
+            cpSync(args[4], resolve(remote, name));
+            state.release.assets.push({name}); save(state); return result();
+          }
+          if (args[2] === 'download') {cpSync(resolve(remote, name), resolve(args[args.indexOf('--dir') + 1], name)); return result();}
+        }
         throw Error('Unexpected gh operation');
       }
       if (args[0] === 'git' && args[1] === 'ls-remote') return result(args.includes('--tags') ? 'old refs/tags/v2.7.8' : ${JSON.stringify(commit + '\trefs/heads/main')});
@@ -60,13 +86,27 @@ function fixture(version = '2.7.9') {
       }
       if (args[0] === 'bun') {
         if (args[1] === 'install') { writeFileSync(${JSON.stringify(resolve(path, 'bun.lock'))}, 'updated workspace version'); return result(); }
-        if (args[1] === 'run') return result();
+        if (args[1] === 'run') {
+          if (args.includes('test') && (!options?.env?.ADAPTIVE_AGENT_HOME || options.env.HOME === process.env.HOME)) return result('', 1);
+          return result();
+        }
+        if (args[1].endsWith('release.ts') && args[2] === 'resume') { state.calls.push(['continue', ...args.slice(2)]); save(state); return result(); }
+        if (args[1] === 'scripts/publish-npm-packages.ts' || args[1] === 'scripts/smoke-release.ts' || args[1] === 'scripts/release-bundle.ts') {
+          state.calls.push(args.slice(1)); save(state);
+          if (args[2] === '--validate' || args[2] === '--validate-macos') return original([process.execPath, '--preload', ${JSON.stringify(resolve(path, 'mock.ts'))}, ...args.slice(1)], options);
+          if (args[2] === '--stage') {
+            if (state.failStage) return result('', 1);
+            writeFileSync(resolve(options.env.ADAPTIVE_AGENT_RELEASE_WORK_DIR, 'release-bundle-v${version}.tar.gz'), 'retained bundle');
+          }
+          return result('', state.failSmoke && args[1] === 'scripts/smoke-release.ts' ? 1 : 0);
+        }
         if (args[1] === 'packages/cli/dist/adaptive-agent.js') return result(JSON.stringify({version: JSON.parse(readFileSync(${JSON.stringify(resolve(path, 'packages/cli/package.json'))}, 'utf8')).version}));
         throw Error('Unexpected bun operation');
       }
       if (args[0] === 'node' && args[1] === '--version') return result('v24.16.0');
       if (args[0] === 'npm') {
         if (args[1] === '--version') return result('11.21.0');
+        if (args[1] === 'whoami') return result('fixture-maintainer');
         state.calls.push(args.slice(1));
         save(state);
         if (args[1] === 'publish') {
@@ -88,7 +128,7 @@ function fixture(version = '2.7.9') {
       const parts = new URL(url).pathname.slice(1).split('/');
       const name = decodeURIComponent(parts[0]);
       if (parts[1]) return state.published[name] ? Response.json({ dist: {integrity: state.published[name]} }) : new Response('', {status: 404});
-      return Response.json({versions: {[state.known[name]]: {}}, 'dist-tags': { [state.tags[name] || 'latest']: ${JSON.stringify(version)} }});
+      return Response.json({versions: {[state.known[name]]: {}}, 'dist-tags': { [state.tags[name] || 'latest']: state.latestOverride || ${JSON.stringify(version)} }});
     };
   `);
   const env = { ...process.env, GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'ugmurthy/adaptiveAgent', GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: `v${version}`, ADAPTIVE_AGENT_RELEASE_TAG: `v${version}`, NPM_TRUSTED_PUBLISHING_READY: 'true', ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc.invalid', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'fixture', NODE_AUTH_TOKEN: '', NPM_TOKEN: '', ADAPTIVE_AGENT_NPM_DIR: resolve(path, 'dist/npm'), ADAPTIVE_AGENT_RELEASE_DIR: resolve(path, 'dist/release'), ADAPTIVE_AGENT_BUNDLE_DIR: resolve(path, 'dist/npm-tarballs') };
@@ -113,7 +153,8 @@ function fixture(version = '2.7.9') {
     for (const name of files) write(`dist/release/${name}`, name);
     write('dist/release/checksums.txt', files.map((name) => `${createHash('sha256').update(name).digest('hex')}  ${name}`).join('\n') + '\n');
   };
-  return { path, write, execute, packages, names, save, state: () => JSON.parse(readFileSync(statePath, 'utf8')), git };
+  const local = { GITHUB_ACTIONS: '', RELEASE_TEST_MAC: 'true', NODE_AUTH_TOKEN: 'fixture-local-token' };
+  return { path, write, execute, packages, names, save, local, state: () => JSON.parse(readFileSync(statePath, 'utf8')), git };
 }
 
 test('release dry run advances beyond partial platform publications without changing Git or files', () => {
@@ -133,12 +174,13 @@ test('release dry run advances beyond partial platform publications without chan
 test('release initiation commits the bumped version and pushes the matching annotated tag atomically', () => {
   const f = fixture();
   const result = f.execute('release.ts', ['patch', '--push']);
-  expect(result.output).toContain('Release started');
+  expect(result.output).toContain('continue with: bun run release -- resume v2.7.12 --push');
   expect(result.code).toBe(0);
   expect(JSON.parse(readFileSync(resolve(f.path, 'packages/cli/package.json'), 'utf8')).version).toBe('2.7.12');
   expect(f.git('rev-parse', 'v2.7.12^{commit}')).toBe(f.git('rev-parse', 'HEAD'));
   expect(f.git('status', '--porcelain')).toBe('');
-  expect(f.state().calls).toEqual([['git', 'push', '--atomic', 'origin', 'HEAD:refs/heads/main', 'refs/tags/v2.7.12']]);
+  expect(f.state().calls).toContainEqual(['git', 'push', '--atomic', 'origin', 'HEAD:refs/heads/main', 'refs/tags/v2.7.12']);
+  expect(f.state().calls).toContainEqual(['continue', 'resume', 'v2.7.12', '--push']);
 });
 
 test('publishing preflight rejects missing setup, OIDC, token fallback, and mismatched tags', () => {
@@ -173,6 +215,10 @@ test('preparation validates every package before packing and detects retained ta
 test.each(['2.7.9', '2.8.0-preview.10'])('publishing %s resumes identical tarballs and promotes only after all platforms and wrapper exist', (version) => {
   const f = fixture(version); f.packages();
   expect(f.execute('publish-npm-packages.ts', ['--prepare']).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts', ['--macos-smoke'], f.local).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts', ['--publish-macos'], f.local).code).toBe(0);
+  expect(Object.keys(f.state().published)).toEqual([f.names[0]!]);
+  expect(f.state().tags).toEqual({});
   const state = f.state(); state.calls = []; state.failPublish = f.names[1]; f.save(state);
   expect(f.execute('publish-npm-packages.ts').code).toBe(1);
   expect(f.state().tags).toEqual({});
@@ -180,12 +226,84 @@ test.each(['2.7.9', '2.8.0-preview.10'])('publishing %s resumes identical tarbal
   expect(f.execute('publish-npm-packages.ts').code).toBe(0);
   const calls = f.state().calls;
   expect(calls.filter((args: string[]) => args[0] === 'publish')).toHaveLength(3);
-  expect(calls.slice(-5).every((args: string[]) => args[0] === 'dist-tag')).toBe(true);
+  expect(calls.slice(-4).every((args: string[]) => args[0] === 'dist-tag')).toBe(true);
+  expect(Object.keys(f.state().tags)).not.toContain(f.names[0]!);
+  const blocked = f.state(); blocked.ciFailure = true; f.save(blocked);
+  expect(f.execute('publish-npm-packages.ts', ['--promote-macos'], { ...f.local, ADAPTIVE_AGENT_RELEASE_RUN_ID: '123' }).output).toContain('GitHub must successfully finish');
+  const wrongCommit = f.state(); delete wrongCommit.ciFailure; wrongCommit.wrongCiCommit = true; f.save(wrongCommit);
+  expect(f.execute('publish-npm-packages.ts', ['--promote-macos'], { ...f.local, ADAPTIVE_AGENT_RELEASE_RUN_ID: '123' }).output).toContain('GitHub must successfully finish');
+  const successful = f.state(); delete successful.wrongCiCommit; f.save(successful);
+  expect(f.execute('publish-npm-packages.ts', ['--promote-macos'], { ...f.local, ADAPTIVE_AGENT_RELEASE_RUN_ID: '123' }).code).toBe(0);
   expect(Object.values(f.state().tags)).toEqual(Array(5).fill(version.includes('-') ? 'preview' : 'latest'));
+  expect(f.state().credentialLeak).toBeUndefined();
+  const newer = f.state(); newer.latestOverride = '9.0.0'; newer.calls = []; f.save(newer);
+  expect(f.execute('publish-npm-packages.ts', ['--promote-macos'], { ...f.local, ADAPTIVE_AGENT_RELEASE_RUN_ID: '123' }).output).toContain('backward');
+  expect(f.state().calls.filter((args: string[]) => args[0] === 'dist-tag')).toEqual([]);
   const conflict = f.state(); conflict.calls = []; conflict.published[f.names[4]!] = 'sha512-different'; delete conflict.published[f.names[0]!]; f.save(conflict);
   expect(f.execute('publish-npm-packages.ts').output).toContain('differs from the retained tarball');
   expect(f.state().calls).toEqual([]);
   const unavailable = f.state(); unavailable.registryError = true; f.save(unavailable);
   expect(f.execute('publish-npm-packages.ts').output).toContain('HTTP 503');
   expect(f.state().calls).toEqual([]);
+}, 30_000);
+
+test('local publishing requires a token and successful macOS smoke; CI cannot fill in a missing macOS package', () => {
+  const f = fixture(); f.packages();
+  expect(f.execute('publish-npm-packages.ts', ['--check-local'], { ...f.local, NODE_AUTH_TOKEN: '' }).output).toContain('Set NODE_AUTH_TOKEN locally');
+  expect(f.execute('publish-npm-packages.ts', ['--prepare']).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts', ['--publish-macos'], f.local).output).toContain('Missing or stale local macOS');
+  const failed = f.state(); failed.failSmoke = true; f.save(failed);
+  expect(f.execute('publish-npm-packages.ts', ['--macos-smoke'], f.local).code).toBe(1);
+  expect(f.execute('publish-npm-packages.ts', ['--validate-macos']).code).toBe(1);
+  const fixed = f.state(); delete fixed.failSmoke; f.save(fixed);
+  expect(f.execute('publish-npm-packages.ts', ['--macos-smoke'], f.local).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts').output).toContain('macOS package must already be published locally');
+  expect(f.state().published).toEqual({});
+  expect(f.state().credentialLeak).toBeUndefined();
+}, 30_000);
+
+test('bundle transport pins exact bytes and rejects changed digests and unsafe paths before extraction', () => {
+  const f = fixture(); f.packages();
+  expect(f.execute('publish-npm-packages.ts', ['--prepare']).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts', ['--macos-smoke'], f.local).code).toBe(0);
+  expect(f.execute('release-bundle.ts', ['--stage']).code).toBe(0);
+  const archive = resolve(f.path, 'dist/release-bundle-v2.7.9.tar.gz');
+  const digest = createHash('sha256').update(readFileSync(archive)).digest('hex');
+  expect(f.execute('release-bundle.ts', ['--import'], { ADAPTIVE_AGENT_BUNDLE_SHA256: '0'.repeat(64) }).output).toContain('differs from the dispatched digest');
+  expect(f.execute('release-bundle.ts', ['--import'], { ADAPTIVE_AGENT_BUNDLE_SHA256: digest }).code).toBe(0);
+  expect(f.execute('release-bundle.ts', ['--stage']).code).toBe(0);
+  rmSync(archive);
+  const installer = readFileSync(resolve(f.path, 'dist/release/install.sh'));
+  rmSync(resolve(f.path, 'dist/release/install.sh'));
+  symlinkSync('install.ps1', resolve(f.path, 'dist/release/install.sh'));
+  const tar = Bun.spawnSync(['tar', '-czf', archive, '-C', resolve(f.path, 'dist'), 'release', 'npm-tarballs'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
+  expect(tar.exitCode).toBe(0);
+  rmSync(resolve(f.path, 'dist/release/install.sh'));
+  writeFileSync(resolve(f.path, 'dist/release/install.sh'), installer);
+  expect(f.execute('release-bundle.ts', ['--stage']).output).toContain('never links');
+}, 30_000);
+
+test('resume isolates release artifacts from stale builds and stops after staging or CI failure', () => {
+  const f = fixture(); f.packages();
+  expect(f.execute('publish-npm-packages.ts', ['--prepare']).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts', ['--macos-smoke'], f.local).code).toBe(0);
+  cpSync(resolve(f.path, 'dist/npm-tarballs'), resolve(f.path, 'dist/releases/v2.7.9/npm-tarballs'), { recursive: true });
+  cpSync(resolve(f.path, 'dist/release'), resolve(f.path, 'dist/releases/v2.7.9/release'), { recursive: true });
+  f.write('dist/npm-tarballs/release-manifest.json', 'stale build output');
+  const blocked = f.state(); blocked.calls = []; blocked.failStage = true; f.save(blocked);
+  expect(f.execute('release.ts', ['resume', 'v2.7.9', '--push'], f.local).code).toBe(1);
+  expect(f.state().calls.some((args: string[]) => args.includes('--publish-macos'))).toBe(false);
+  const failed = f.state(); delete failed.failStage; failed.ciFailure = true; failed.calls = []; f.save(failed);
+  expect(f.execute('release.ts', ['resume', 'v2.7.9', '--push'], f.local).code).toBe(1);
+  expect(f.state().calls.some((args: string[]) => args.includes('--promote-macos'))).toBe(false);
+  const successful = f.state(); delete successful.ciFailure; successful.calls = []; f.save(successful);
+  const result = f.execute('release.ts', ['resume', 'v2.7.9', '--push'], f.local);
+  expect(result.code).toBe(0);
+  expect(result.output).toContain('All five package channels are aligned');
+  const calls: string[][] = f.state().calls;
+  expect(calls.some(args => args.includes('--promote-macos'))).toBe(true);
+  expect(calls.some(args => args.includes('--prepare') || args.includes('build-release-assets.sh'))).toBe(false);
+  expect(readFileSync(resolve(f.path, 'dist/npm-tarballs/release-manifest.json'), 'utf8')).toBe('stale build output');
+  expect(f.git('status', '--porcelain')).toBe('');
+  expect(f.state().credentialLeak).toBeUndefined();
 }, 30_000);

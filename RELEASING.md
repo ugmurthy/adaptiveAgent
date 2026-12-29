@@ -1,26 +1,70 @@
 # Building and releasing the CLI
 
 The CLI version lives in `packages/cli/package.json`. Local bundles, compiled
-binaries, npm manifests, and GitHub asset names use that version. GitHub Actions
-requires the release tag to match it exactly. Normal builds never bump versions
-or query npm.
+binaries, npm packages, and GitHub assets use that version. Builds do not query
+npm or increment versions. Development builds also show their source commit;
+`.dirty` means tracked source changes were present at build time.
 
-Supported release targets are macOS Apple Silicon, Linux ARM64, Linux x64, and
-Windows x64. Intel macOS is no longer built or published. Historical releases
-remain available.
+Releases build all four targets on your Apple Silicon Mac. Your Mac smoke-tests
+and publishes `@adaptive-agent/cli-darwin-arm64` using `NODE_AUTH_TOKEN`. GitHub
+tests Linux ARM64, Linux x64, and Windows x64 natively, then publishes those
+packages and `@adaptive-agent/cli` using trusted publishing. No hosted macOS
+runner or Intel macOS build is used.
 
-## Configure trusted publishing once
+## Configure the Mac and npm before releasing
 
-After these changes reach the default branch, sign in to npmjs.com as a package
-maintainer. Open Settings > Trusted publishing for each package:
+Use native Apple Silicon macOS, Bun **1.3.10**, Node **>=22.14**, npm **11.21.x
+or newer npm 11.x**, Git, and GitHub CLI (`gh`). Install dependencies with
+`bun install --frozen-lockfile`. The archive tools `tar`, `zip` (or `ditto`),
+and `shasum` (or `sha256sum`) must be on PATH. Cross-compilation downloads Bun
+target runtimes when needed. Sign in with `gh auth login`; your GitHub account
+needs repository-variable read access, branch/tag push permission, release-asset
+write permission, and Actions dispatch/read permission.
+
+For **only `@adaptive-agent/cli-darwin-arm64`**, create an npm granular access
+token with:
+
+- Package permission **Read and write (publish and stage)**, not stage-only.
+- Access restricted to that one package, rather than the whole scope.
+- **Bypass two-factor authentication** enabled for noninteractive publishing.
+- A short expiration that covers the release, including the wait for GitHub.
+
+That package's Publishing access must permit granular bypass-2FA tokens. The
+setting **Require two-factor authentication and disallow tokens** prevents this
+local workflow. Organization-management permission alone does not grant package
+publishing permission. See [npm's token instructions](https://docs.npmjs.com/creating-and-viewing-access-tokens).
+
+**Token publishing has a deadline:** [npm's current documentation](https://docs.npmjs.com/about-access-tokens#direct-publishing-is-being-deprecated)
+says direct publishing with granular tokens will be removed in January 2027.
+This implementation uses the requested direct token path while npm permits it.
+After removal, the macOS publication step will need npm's staging/interactive
+approval flow or a trusted publisher. It will fail closed rather than silently
+change authentication or publish from GitHub.
+
+Read the token privately in your Mac's default zsh shell:
+
+```sh copy Copy Token Prompt
+read -rs 'NODE_AUTH_TOKEN?npm token: '; echo
+export NODE_AUTH_TOKEN
+```
+
+Do not paste it into this thread, source files, or GitHub secrets. `NPM_TOKEN`
+and `NODE_AUTH_TOKEN` can hold the same npm credential, but they are not automatic
+aliases. This command reads only `NODE_AUTH_TOKEN`. It passes the credential only
+to local npm authentication/publication calls, never to builds, smoke-test
+binaries, uploads, or GitHub. Temporary npm configuration contains an environment
+variable reference, not the token value.
+
+## GitHub uses four trusted publishers without tokens
+
+Configure npm trusted publishing for these packages:
 
 - `@adaptive-agent/cli`
-- `@adaptive-agent/cli-darwin-arm64`
 - `@adaptive-agent/cli-linux-arm64`
 - `@adaptive-agent/cli-linux-x64`
 - `@adaptive-agent/cli-win32-x64`
 
-Choose GitHub Actions and enter these exact, case-sensitive values:
+Use the following case-sensitive settings for each:
 
 | Field | Value |
 | --- | --- |
@@ -28,150 +72,112 @@ Choose GitHub Actions and enter these exact, case-sensitive values:
 | Repository | `adaptiveAgent` |
 | Workflow filename | `release.yml` |
 | Environment name | Leave blank |
-| Allowed actions | Allow `npm publish` and `npm dist-tag` |
+| Allowed actions | Both `npm publish` and `npm dist-tag` |
 
-Do not select stage-only publishing: this workflow publishes and promotes the
-tested packages directly. npm's staging approval flow is a different workflow.
-New trusted publisher configurations currently require their first successful
-publish within two days; configure them shortly before your first release. If a
-configuration expires, recreate it before retrying.
+The previously configured macOS trusted publisher is unused by this workflow.
+Keep the repository variable `NPM_TRUSTED_PUBLISHING_READY=true`. It acknowledges
+setup; it cannot prove npm publish permission. Check publisher expiry before
+releasing, especially after an unsuccessful first release. See
+[npm's trusted publishing documentation](https://docs.npmjs.com/trusted-publishers).
 
-Once all five packages are configured, record that setup in a GitHub repository
-variable. This is an acknowledgement, not a credential or proof of publish rights:
+Do not expose `NODE_AUTH_TOKEN` or `NPM_TOKEN` in the workflow environment. CI
+rejects token fallback and uses `id-token: write`. An unused repository token
+secret is not read. Provenance generation is disabled because the artifacts are
+built locally; CI does not claim to have built them.
 
-```sh copy Copy Setup Command
-gh variable set NPM_TRUSTED_PUBLISHING_READY --body true --repo ugmurthy/adaptiveAgent
+## Preview, then release from a clean main checkout
+
+Commit and push the changes you want to release first. Local `main` must exactly
+match `origin/main`, with no tracked or untracked source changes. No manual
+`ADAPTIVE_AGENT_RELEASE_TAG` input or `git tag` step is needed.
+
+```sh copy Copy Release Preview
+git pull --ff-only
+bun run release -- patch --dry-run
 ```
 
-GitHub Actions supplies short-lived OIDC credentials using `id-token: write`.
-Neither `NODE_AUTH_TOKEN` nor `NPM_TOKEN` is needed. The workflow never reads the
-old `NPM_TOKEN` secret, so its presence in GitHub does not interfere. Do not add
-either token to the workflow environment. After a successful trusted release,
-you can revoke unused npm write tokens and remove the unused GitHub secret.
+The preview queries npm and GitHub but writes nothing and does not require the
+npm token. When the plan is correct and the token is available:
 
-The workflow pins Bun 1.3.10, Node 24.16.0, and npm 11.21.0. The npm version supports
-both OIDC publishing and OIDC dist-tag promotion. Do not replace its OIDC check
-with `npm whoami`: that command does not verify trusted publishing permissions.
+```sh copy Copy Release Command
+bun run release -- patch --push
+```
 
-See [npm's trusted publishing documentation](https://docs.npmjs.com/trusted-publishers)
-for permissions, expiry, and package settings.
+`minor`, `major`, or an explicit version such as `0.2.0-preview.1` can replace
+`patch`. The next version exceeds the manifest, all supported npm packages, and
+remote version tags, including partially published versions. Do not reuse or
+move `v0.1.53`: that tag contains the older hosted-macOS workflow. Start a new
+release containing this hybrid implementation.
 
-## Build locally without release credentials
+The command checks authentication and runs release-critical tests and boundary
+checks before bumping the CLI manifest and lockfile. It commits the bump, creates
+the matching annotated tag, and pushes both atomically. It then builds from that
+clean committed source into `dist/releases/v<version>/`, packs exact npm tarballs,
+and runs native macOS archive, runtime, initialization, and npm-wrapper smoke
+tests. Different releases do not share staging directories.
 
-Use Bun and the repository's installed dependencies. On a fresh checkout, run
-`bun install --frozen-lockfile` once. The build handles gateway protocol/client
-prerequisites automatically:
+Before any npm write, it validates and uploads a hash-pinned bundle to a draft
+GitHub release without overwriting an existing bundle. Your Mac publishes only
+the macOS package under a temporary npm tag, then dispatches GitHub with the
+bundle's SHA-256. GitHub imports those exact bytes, runs the three remaining
+native smoke jobs, and publishes the other platforms and wrapper through OIDC.
+All five exact npm versions must exist before channel promotion.
+
+**Keep the command running until GitHub finishes.** GitHub promotes its four npm
+packages and publishes/verifies the GitHub release and Linux installer. The local
+command waits for that exact run to succeed, then promotes the macOS package's
+`latest` (or `preview`) tag using your local token. Successful command completion
+means this sequence finished, not merely that CI started.
+
+npm and GitHub cannot commit atomically. A failure during promotion can leave
+channel pointers temporarily different. Recovery skips only byte-identical
+published versions and refuses conflicting bytes or backward npm channel moves.
+Normal releases still depend on Linux ARM64/x64 and Windows hosted-runner
+availability; this removes the hosted macOS dependency, not all CI queues.
+
+## Resume the same release after a failure
+
+If the initial atomic push fails, keep the local release commit/tag and retry
+the exact atomic push printed by the command. Neither remote ref changes on an
+atomic-push failure. Never force-push or recreate a published tag.
+
+After the tag exists remotely, stay on its exact clean commit, keep or refresh
+`NODE_AUTH_TOKEN`, and resume using the tag printed by the failed command:
+
+```sh copy Copy Resume Example
+bun run release -- resume v0.1.54 --push
+```
+
+This example assumes the next release is `v0.1.54`; use your actual tag. Resume
+reuses that version's local bundle and repeats smoke checks. If it has not built
+yet, it can build only while no npm package at that version exists. It does not
+bump the version. It dispatches another guarded CI run and waits for final local
+promotion, so it also recovers an interrupted wait or macOS dist-tag failure.
+
+If local files were lost, use `--bundle-sha256` with the exact digest printed at
+staging, also recorded as the Actions dispatch input. Recovery downloads the
+retained `release-bundle-v<version>.tar.gz` GitHub release asset, verifies its
+digest, paths, file types, checksums, commit, and macOS smoke receipt before use.
+It never rebuilds a partially published version. CI also retains extracted
+artifacts for 30 days; the release bundle asset remains until explicitly deleted.
+
+If source must change, use a new reviewed commit and release version. An existing
+tag cannot adopt a newer workflow. For protected `main`, prepare the version and
+lockfile in a reviewed PR, merge it, tag/push that exact commit through your
+authorized process, then run `release -- resume <tag> --push` on that commit.
+Tag push alone no longer starts publishing; the local command stages the bundle
+before dispatching CI. It refuses to bypass branch protection.
+
+## Build without publishing
+
+Ordinary local CLI builds need no release credential:
 
 ```sh copy Copy Build Commands
 bun run cli:build
 bun packages/cli/dist/adaptive-agent.js --version
 ```
 
-The manifest starts at `0.1.52`, matching the existing npm wrapper. A development
-build also prints its commit and a `.dirty` marker for tracked local changes.
-The version describes this source checkout; pull new release commits to update
-it. Builds do not silently adopt whatever npm happens to call `latest`.
-
-## Release with one explicit publishing command
-
-Install GitHub CLI (`gh`) and sign in using `gh auth login` if needed. Commit and
-merge the code you want to release, then start from a clean default branch that
-exactly matches its remote. Your account must be allowed to push the release
-commit and tag; the command does not bypass branch or tag protection.
-
-If the default branch is protected, the preview still calculates the next
-version, but `--push` refuses to bypass protection. Put that version in the CLI
-manifest on a release branch, run `bun install --lockfile-only --ignore-scripts`,
-and merge those two files through your normal reviewed PR. After pulling the
-merged commit, tag that exact commit as `v<manifest-version>` and push the tag to
-start the same guarded CI pipeline. This protected-branch path keeps the PR
-approval step; the single-command path below applies to an unprotected branch.
-
-Preview the release without changing files, Git refs, or remote state:
-
-```sh copy Copy Release Preview
-bun run release -- patch --dry-run
-```
-
-Start the release when the plan is correct:
-
-```sh copy Copy Release Command
-bun run release -- patch --push
-```
-
-`--push` explicitly authorizes this command to create a release commit and tag,
-push both atomically, and trigger public publishing in GitHub Actions. Without
-`--push`, the command only previews. `minor`, `major`, or an explicit version such
-as `0.2.0-preview.1` can replace `patch`.
-
-The command checks the repository, clean checkout, remote head, setup variable,
-GitHub authentication, and published versions across all supported packages. It
-increments above the highest known version, including partial npm publications.
-It then runs release safeguards and boundary checks, updates the CLI manifest
-and lockfile, builds and checks the local version, and creates the commit/tag.
-No release-version environment variable or manual `git tag` step is needed.
-
-With the initial registry state (`0.1.52` on npm and `v0.1.51` on GitHub), the next
-patch is `0.1.53`. The command looks this up rather than hard-coding that number.
-Do not attempt to republish the existing `0.1.52` artifacts from newer source.
-
-Follow the run in [GitHub Actions](https://github.com/ugmurthy/adaptiveAgent/actions/workflows/release.yml).
-The command returning successfully means publishing started, not that it finished.
-
-## CI keeps incomplete releases away from latest
-
-CI checks the tag, manifest, tools, OIDC availability, and setup acknowledgement
-before cross-compiling. npm validates actual publisher authorization only when
-publishing; a preflight or dry run cannot guarantee it.
-
-The workflow tests release-critical behavior, builds once, checks every manifest
-and checksum, and packs five exact npm tarballs. It retains those tarballs and
-archives for 30 days. Native smoke jobs exercise the archives, bundled runtime,
-and npm installation on all four supported OS/architecture combinations.
-
-After those jobs succeed, CI stages a draft GitHub release and checks the uploaded
-files. It publishes platform packages first under a release-specific temporary
-npm tag, verifies their integrity, then publishes the wrapper. Only after all
-five versions exist does it promote npm's `latest` (or `preview` for prereleases)
-and publish the GitHub release that the installer discovers.
-
-npm and GitHub cannot commit atomically. A failure during promotion can leave
-their latest pointers temporarily different; resume the same release to finish.
-CI refuses to overwrite conflicting npm versions or move npm's channel backward.
-
-## Recover the same release instead of bumping again
-
-If local validation fails before creating a commit, nothing is pushed. Inspect
-any remaining CLI manifest/lockfile edits and undo only those release-preparation
-edits before retrying. The command does not automatically discard working files.
-
-If the initial atomic Git push fails, neither the remote branch nor tag is
-updated. Keep the local release commit and tag. The command prints the exact
-atomic push to retry after resolving permissions, branch protection, or a stale
-remote. Do not force-push or move an existing release tag.
-
-If CI fails before retaining a bundle and before publishing, fix the underlying
-problem or rerun the build where appropriate. If CI has retained `release-bundle`,
-use that run's numeric ID and the same tag to recover. For example, substitute
-your actual values in this command:
-
-```sh copy Copy Recovery Example
-bun run release -- resume v0.1.53 --run-id 123456789 --push
-```
-
-Recovery checks that the run belongs to the release workflow and exact tag
-commit, restores its artifacts, repeats smoke tests, and skips npm versions only
-when their tarball integrity matches. It never rebuilds those tarballs or bumps
-the version. A missing/expired artifact or conflicting published integrity stops
-recovery; investigate before choosing a new release version.
-
-If code must change to fix a failed build, use a new reviewed commit and release
-version. Existing tags and npm versions are immutable. Configure all five npm
-trusted publishers before setting the setup variable; if authorization fails,
-check the repository/workflow spelling, allowed publish/dist-tag actions, and
-publisher expiry before retrying.
-
-For a local packaging check without publishing:
+To check all four platform packages without publishing:
 
 ```sh copy Copy Packaging Commands
 ./scripts/build-release-assets.sh
@@ -182,7 +188,8 @@ bun scripts/smoke-release.ts
 bun scripts/smoke-release.ts --npm
 ```
 
-Cross-compilation uses Bun's downloadable target runtimes and requires archive
-tools (`tar`, `zip` or `ditto`, and `shasum` or `sha256sum`). Local smoke tests run
-only the current supported platform. Packaging recreates `dist/release` and
-`dist/npm`; never use them as the only copy of recovery artifacts.
+These standalone scripts use `dist/release`, `dist/npm`, and `dist/npm-tarballs`;
+the first two are recreated. They are separate from per-version release staging.
+Smoke tests execute only the current supported platform. Authentication checks
+can reject missing/expired credentials, but only an actual npm publish proves
+package write permission. Never use a live release as a dry-run test.
