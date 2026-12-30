@@ -13,6 +13,7 @@ export class ProcessCliExecutor implements CliExecutor {
   async execute(request: CliExecutionRequest): Promise<CliExecutionResult> {
     if (this.closing) throw new Error('The CLI executor is shutting down.');
 
+    console.error('runtime-spawn-probe', JSON.stringify({ entrypointPath: this.entrypointPath, url: import.meta.url, args: this.childArguments(request.argv) }));
     const child = spawn(process.execPath, this.childArguments(request.argv), {
       env: childEnvironment(request.environment),
       stdio: ['pipe', 'pipe', 'pipe'],
