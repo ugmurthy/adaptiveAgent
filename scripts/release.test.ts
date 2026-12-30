@@ -75,7 +75,10 @@ function fixture(version = '2.7.9') {
             cpSync(args[4], resolve(remote, name));
             state.release.assets.push({name}); save(state); return result();
           }
-          if (args[2] === 'download') {cpSync(resolve(remote, name), resolve(args[args.indexOf('--dir') + 1], name)); return result();}
+          if (args[2] === 'download') {
+            if (state.failDownload) return result('', 1);
+            cpSync(resolve(remote, name), resolve(args[args.indexOf('--dir') + 1], name)); return result();
+          }
         }
         throw Error('Unexpected gh operation');
       }
@@ -282,6 +285,34 @@ test('bundle transport pins exact bytes and rejects changed digests and unsafe p
   rmSync(resolve(f.path, 'dist/release/install.sh'));
   writeFileSync(resolve(f.path, 'dist/release/install.sh'), installer);
   expect(f.execute('release-bundle.ts', ['--stage']).output).toContain('never links');
+}, 30_000);
+
+test('retained bundle staging verifies GitHub digests without downloading and falls back only when absent', () => {
+  const f = fixture(); f.packages();
+  expect(f.execute('publish-npm-packages.ts', ['--prepare']).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts', ['--macos-smoke'], f.local).code).toBe(0);
+  expect(f.execute('release-bundle.ts', ['--stage']).code).toBe(0);
+  const name = 'release-bundle-v2.7.9.tar.gz';
+  const archive = readFileSync(resolve(f.path, 'dist', name));
+  const digest = `sha256:${createHash('sha256').update(archive).digest('hex')}`;
+  const matching = f.state(); matching.release.assets[0].digest = digest; matching.failDownload = true; f.save(matching);
+  const verified = f.execute('release-bundle.ts', ['--stage']);
+  expect(verified.code).toBe(0);
+  expect(verified.output).toContain('recorded SHA-256');
+
+  const mismatch = f.state(); mismatch.release.assets[0].digest = `sha256:${'0'.repeat(64)}`; f.save(mismatch);
+  expect(f.execute('release-bundle.ts', ['--stage'])).toMatchObject({ code: 1, output: expect.stringContaining('different bundle') });
+  expect(readFileSync(resolve(f.path, 'remote', name))).toEqual(archive);
+  const invalid = f.state(); invalid.release.assets[0].digest = 'sha256:invalid'; f.save(invalid);
+  expect(f.execute('release-bundle.ts', ['--stage'])).toMatchObject({ code: 1, output: expect.stringContaining('unsupported or malformed') });
+
+  const absent = f.state(); absent.release.assets[0].digest = null; f.save(absent);
+  expect(f.execute('release-bundle.ts', ['--stage'])).toMatchObject({ code: 1, output: expect.stringContaining('downloading a temporary copy') });
+  delete absent.failDownload; delete absent.release.assets[0].digest; f.save(absent);
+  expect(f.execute('release-bundle.ts', ['--stage']).code).toBe(0);
+  f.write(`remote/${name}`, 'changed remote bundle');
+  expect(f.execute('release-bundle.ts', ['--stage'])).toMatchObject({ code: 1, output: expect.stringContaining('different bundle') });
+  expect(readFileSync(resolve(f.path, 'remote', name), 'utf8')).toBe('changed remote bundle');
 }, 30_000);
 
 test('resume isolates release artifacts from stale builds and stops after staging or CI failure', () => {

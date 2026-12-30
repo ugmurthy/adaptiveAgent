@@ -156,6 +156,13 @@ yet, it can build only while no npm package at that version exists. It does not
 bump the version. It dispatches another guarded CI run and waits for final local
 promotion, so it also recovers an interrupted wait or macOS dist-tag failure.
 
+When GitHub already retains the bundle, local staging compares its recorded
+SHA-256 with the local archive and skips the download if they match. A mismatch
+or malformed/unsupported digest stops recovery without overwriting anything.
+If GitHub supplies no digest, staging downloads a temporary copy and compares
+its hash instead. Local archive and manifest validation still runs. GitHub CI
+and explicit bundle restoration still download the artifact they need to use.
+
 If local files were lost, use `--bundle-sha256` with the exact digest printed at
 staging, also recorded as the Actions dispatch input. Recovery downloads the
 retained `release-bundle-v<version>.tar.gz` GitHub release asset, verifies its
