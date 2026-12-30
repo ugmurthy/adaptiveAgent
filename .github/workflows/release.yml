@@ -21,9 +21,8 @@ jobs:
           node-version: '24.16.0'
       - run: bun install --frozen-lockfile
       - name: Build validation artifacts without publishing
-        env:
-          GITHUB_REF_NAME: v0.1.55
         run: |
+          export GITHUB_REF_NAME=v0.1.55
           sh scripts/build-release-assets.sh
           sh scripts/build-npm-packages.sh
           bun scripts/publish-npm-packages.ts --prepare
@@ -42,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
