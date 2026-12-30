@@ -76,7 +76,8 @@ export class ProcessCliExecutor implements CliExecutor {
 }
 
 function isCompiledEntrypoint(entrypointPath: string): boolean {
-  return entrypointPath.startsWith('/$bunfs/') || import.meta.url.startsWith('file:///$bunfs/');
+  // Windows compiled paths use a drive prefix and backslashes, e.g. B:\$bunfs\root\main.ts.
+  return /^(?:[A-Za-z]:)?\/\$bunfs\//.test(entrypointPath.replaceAll('\\', '/')) || import.meta.url.startsWith('file:///$bunfs/');
 }
 
 function childEnvironment(overrides: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {

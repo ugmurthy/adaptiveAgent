@@ -35,7 +35,6 @@ async function checkRuntime(binary: string): Promise<void> {
   try {
     send('init', 'initialize', { protocolVersion: '1.10', clientInfo: { name: 'release-smoke' } });
     for await (const line of createInterface({ input: Readable.fromWeb(child.stdout as never) })) {
-      console.log('runtime-probe', line);
       const message = JSON.parse(line);
       if (message.error) throw new Error(`Runtime smoke failed: ${message.error.message}`);
       if (message.id === 'init') send('version', 'cli/execute', { argv: ['--version', '--output', 'json'], timeoutMs: 30_000 });
@@ -85,7 +84,4 @@ try {
     for (const flags of [['--dry-run', '--yes'], ['--yes']]) run([resolve(temp, `adaptive-agent${exe}`), 'init', ...flags, '--cwd', workspace], { capture: true, env });
   } else throw new Error('Usage: bun scripts/smoke-release.ts [--npm]');
   console.log(`Release smoke passed for ${target} at ${version}${process.argv[2] === '--npm' ? ' (npm)' : ''}.`);
-} catch (error) {
-  console.error('Smoke failure before cleanup:', error);
-  throw error;
 } finally { rmSync(temp, { recursive: true, force: true }); }
