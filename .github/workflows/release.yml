@@ -63,6 +63,40 @@ jobs:
           }
           '@ | Set-Content "$out/bun.ts"
           bun "$out/bun.ts"
+      - name: Isolate entrypoint guard on disposable binary copies
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'windows-release-probe'
+          @'
+          import {readFileSync, writeFileSync} from 'node:fs';
+          import {dirname, join} from 'node:path';
+          import {spawnSync} from 'node:child_process';
+          const path = process.env.PROBE_BINARY || join(process.env.RUNNER_TEMP, 'windows-release-probe', 'adaptive-agent.exe');
+          const binary = readFileSync(path);
+          const needle = Buffer.from('if (import.meta.main)');
+          let count = 0;
+          for (let index = binary.indexOf(needle); index >= 0; index = binary.indexOf(needle, index + needle.length)) {
+            const context = binary.subarray(index, index + 250).toString();
+            console.log(JSON.stringify({index, context}));
+            if (/main\w*\(\)\.then/.test(context)) {
+              Buffer.from('if (true)'.padEnd(needle.length, ' ')).copy(binary, index);
+              count++;
+            }
+          }
+          if (count !== 1) throw Error('Expected one CLI entrypoint guard, found ' + count);
+          const copy = join(dirname(path), 'entrypoint-probe.exe');
+          writeFileSync(copy, binary);
+          const r = spawnSync(copy, ['--version', '--output', 'json'], {encoding:'utf8', timeout:60000});
+          console.log(JSON.stringify({caller:'Patched disposable copy', status:r.status, stdout:r.stdout, stderr:r.stderr}));
+          if (r.status !== 0 || JSON.parse(r.stdout).version !== '0.1.55') throw Error('Entrypoint probe failed');
+          '@ | Set-Content "$out/entrypoint-probe.mjs"
+          node "$out/entrypoint-probe.mjs"
+      - name: Diagnose Windows npm command resolution
+        shell: pwsh
+        run: |
+          Get-Command npm | Format-List Source,Path,CommandType
+          bun -e 'console.log(JSON.stringify({npm:Bun.which("npm"),node:Bun.which("node")}))'
+          bun -e 'const r=Bun.spawnSync(["npm.cmd","--version"],{stdout:"pipe",stderr:"pipe"}); console.log(JSON.stringify({code:r.exitCode,stdout:r.stdout.toString(),stderr:r.stderr.toString()}))'
       - name: Reproduce original archive smoke without publishing
         continue-on-error: true
         run: |
