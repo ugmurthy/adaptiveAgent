@@ -160,6 +160,16 @@ function fixture(version = '2.7.9') {
   return { path, write, execute, packages, names, save, local, state: () => JSON.parse(readFileSync(statePath, 'utf8')), git };
 }
 
+test('release import can see draft bundles without granting smoke jobs write access', () => {
+  const workflow = Bun.YAML.parse(readFileSync(resolve(root, '.github/workflows/release.yml'), 'utf8')) as {
+    permissions: Record<string, string>;
+    jobs: Record<string, { permissions?: Record<string, string> }>;
+  };
+  expect(workflow.jobs.import!.permissions?.contents ?? workflow.permissions.contents).toBe('write');
+  expect(workflow.permissions.contents).toBe('read');
+  expect(workflow.jobs.smoke!.permissions?.contents ?? workflow.permissions.contents).toBe('read');
+});
+
 test('release dry run advances beyond partial platform publications without changing Git or files', () => {
   const f = fixture();
   const result = f.execute('release.ts', ['patch', '--dry-run']);

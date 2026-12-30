@@ -87,6 +87,12 @@ rejects token fallback and uses `id-token: write`. An unused repository token
 secret is not read. Provenance generation is disabled because the artifacts are
 built locally; CI does not claim to have built them.
 
+The import job requires `contents: write` because GitHub lists draft releases
+only for tokens with push access. A read-only token can report that no retained
+bundle exists even when your own `gh` login can see it. This permission is scoped
+to the import job; smoke-test jobs retain read-only repository access. The
+publish job separately needs write access to upload assets and promote releases.
+
 ## Preview, then release from a clean main checkout
 
 Commit and push the changes you want to release first. Local `main` must exactly
@@ -171,8 +177,15 @@ It never rebuilds a partially published version. CI also retains extracted
 artifacts for 30 days; the release bundle asset remains until explicitly deleted.
 
 If source must change, use a new reviewed commit and release version. An existing
-tag cannot adopt a newer workflow. For protected `main`, prepare the version and
-lockfile in a reviewed PR, merge it, tag/push that exact commit through your
+tag cannot adopt a newer workflow. In particular, `v0.1.54` contains the read-only
+draft-import bug: rerunning or resuming it still uses that workflow. Start a new
+patch release from updated `main` to include the permission fix. Keep the old tag
+and retained bundle intact; never rebuild or overwrite its partially published
+packages. Completing that same version would require a separately reviewed
+recovery workflow, not the normal resume command.
+
+For protected `main`, prepare the version and lockfile in a reviewed PR, merge
+it, tag/push that exact commit through your
 authorized process, then run `release -- resume <tag> --push` on that commit.
 Tag push alone no longer starts publishing; the local command stages the bundle
 before dispatching CI. It refuses to bypass branch protection.
