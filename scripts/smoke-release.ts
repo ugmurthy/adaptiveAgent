@@ -46,7 +46,11 @@ async function checkRuntime(binary: string): Promise<void> {
       }
     }
     if (await child.exited !== 0 || !completed) throw new Error('Runtime exited before completing the release smoke check.');
-  } finally { clearTimeout(timer); child.kill(); }
+  } finally {
+    clearTimeout(timer);
+    child.kill();
+    await child.exited;
+  }
 }
 
 try {
@@ -80,4 +84,7 @@ try {
     for (const flags of [['--dry-run', '--yes'], ['--yes']]) run([resolve(temp, `adaptive-agent${exe}`), 'init', ...flags, '--cwd', workspace], { capture: true, env });
   } else throw new Error('Usage: bun scripts/smoke-release.ts [--npm]');
   console.log(`Release smoke passed for ${target} at ${version}${process.argv[2] === '--npm' ? ' (npm)' : ''}.`);
+} catch (error) {
+  console.error('Smoke failure before cleanup:', error);
+  throw error;
 } finally { rmSync(temp, { recursive: true, force: true }); }
