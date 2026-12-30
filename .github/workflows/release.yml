@@ -20,6 +20,8 @@ jobs:
       - name: Cross-compile Windows startup probe
         run: |
           export GITHUB_REF_NAME=v0.1.55
+          bun run --cwd packages/gateway-protocol build
+          bun run --cwd packages/gateway-client build
           bun scripts/build-cli.ts bun-windows-x64 dist/probe
       - uses: actions/upload-artifact@v4
         with:
