@@ -47,11 +47,11 @@ function fixture(version = '2.7.9') {
     const load = () => JSON.parse(readFileSync(path, 'utf8'));
     const save = (value) => writeFileSync(path, JSON.stringify(value));
     const now = Date.now;
-    Date.now = () => load().visibilityDelays ? load().elapsed ?? 0 : now();
+    Date.now = () => load().visibilityDelays || load().promotionDelays ? load().elapsed ?? 0 : now();
     const sleep = Bun.sleep;
     Bun.sleep = async (ms) => {
       const state = load();
-      if (!state.visibilityDelays) return sleep(ms);
+      if (!state.visibilityDelays && !state.promotionDelays) return sleep(ms);
       state.elapsed = (state.elapsed ?? 0) + ms;
       save(state);
     };
@@ -147,7 +147,10 @@ function fixture(version = '2.7.9') {
           if (bundle.packages.some(item => !state.published[item.name] || (state.elapsed ?? 0) < (state.visibilityDelays?.[item.name] ?? 0))) {
             throw Error('Cannot promote before every package is public');
           }
-          state.tags[args[3].slice(0, args[3].lastIndexOf('@'))] = args[4]; save(state); return result();
+          const name = args[3].slice(0, args[3].lastIndexOf('@'));
+          state.tags[name] = args[4];
+          state.promotedAt ??= {}; state.promotedAt[name] = state.elapsed ?? 0;
+          save(state); return result();
         }
         if (args[1] !== 'pack') throw Error('Unexpected npm operation');
       }
@@ -160,6 +163,11 @@ function fixture(version = '2.7.9') {
       const name = decodeURIComponent(parts[0]);
       if (parts[1]) return state.published[name] && (state.elapsed ?? 0) >= (state.visibilityDelays?.[name] ?? 0)
         ? Response.json({ dist: {integrity: state.published[name]} }) : new Response('', {status: 404});
+      if (state.promotionDelays) {
+        const current = state.latestOverride || (state.newerTagAt !== undefined && state.elapsed >= state.newerTagAt ? '9.0.0'
+          : state.tags[name] && (state.elapsed ?? 0) >= state.promotedAt[name] + (state.promotionDelays[name] ?? 0) ? ${JSON.stringify(version)} : state.staleTag);
+        return Response.json({'dist-tags': current ? {[state.tags[name] || 'latest']: current} : {}});
+      }
       return Response.json({versions: {[state.known[name]]: {}}, 'dist-tags': { [state.tags[name] || 'latest']: state.latestOverride || ${JSON.stringify(version)} }});
     };
   `);
@@ -350,6 +358,62 @@ test('a shared visibility timeout reports verified and pending packages without 
   expect(f.execute('publish-npm-packages.ts').code).toBe(0);
   expect(f.state().calls.filter((args: string[]) => args[0] === 'publish')).toEqual([]);
   expect(Object.keys(f.state().tags).sort()).toEqual(f.names.slice(1).sort());
+}, 30_000);
+
+test.each(['2.7.9', '2.8.0-preview.10'])('promotion of %s waits for delayed tags together before reporting success, including local macOS', (version) => {
+  const f = fixture(version); f.packages();
+  expect(f.execute('publish-npm-packages.ts', ['--prepare']).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts', ['--macos-smoke'], f.local).code).toBe(0);
+  const manifest = JSON.parse(readFileSync(resolve(f.path, 'dist/npm-tarballs/release-manifest.json'), 'utf8'));
+  const state = f.state(); state.calls = [];
+  state.published = Object.fromEntries(manifest.packages.map((item: { name: string; integrity: string }) => [item.name, item.integrity]));
+  state.staleTag = version.includes('-') ? null : '1.0.0';
+  state.promotionDelays = { [f.names[0]!]: 30_000, [f.names[1]!]: 10_000, [f.names[2]!]: 600_000, [f.names[3]!]: 40_000, [f.names[4]!]: 20_000 };
+  f.save(state);
+  const result = f.execute('publish-npm-packages.ts');
+  expect(result).toMatchObject({ code: 0 });
+  const channel = version.includes('-') ? 'preview' : 'latest';
+  for (const name of f.names.slice(1)) expect(result.output).toContain(`${name}: ${channel} = ${version}, verified.`);
+  expect(result.output).toContain(`Pending ${channel} tags: ${f.names[2]}`);
+  expect(result.output).toContain(`verified and promoted to ${channel}`);
+  expect(f.state().elapsed).toBe(600_000);
+  expect(f.state().calls.filter((args: string[]) => args[0] === 'publish')).toEqual([]);
+  expect(f.state().tags[f.names[0]!]).toBeUndefined();
+  const promoted = f.execute('publish-npm-packages.ts', ['--promote-macos'], { ...f.local, ADAPTIVE_AGENT_RELEASE_RUN_ID: '123' });
+  expect(promoted).toMatchObject({ code: 0, output: expect.stringContaining(`${f.names[0]}: ${channel} = ${version}, verified.`) });
+  expect(f.state().elapsed).toBe(630_000);
+  expect(f.state().credentialLeak).toBeUndefined();
+}, 30_000);
+
+test('promotion timeout reports pending tags without claiming success, and retries without publishing packages', () => {
+  const f = fixture(); f.packages();
+  expect(f.execute('publish-npm-packages.ts', ['--prepare']).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts', ['--macos-smoke'], f.local).code).toBe(0);
+  const manifest = JSON.parse(readFileSync(resolve(f.path, 'dist/npm-tarballs/release-manifest.json'), 'utf8'));
+  const state = f.state(); state.calls = [];
+  state.published = Object.fromEntries(manifest.packages.map((item: { name: string; integrity: string }) => [item.name, item.integrity]));
+  state.promotionDelays = { [f.names[2]!]: 600_001, [f.names[3]!]: 610_000, [f.names[4]!]: 20_000 };
+  state.staleTag = '1.0.0'; f.save(state);
+  const result = f.execute('publish-npm-packages.ts');
+  expect(result.code).toBe(1);
+  expect(result.output).toContain(`${f.names[4]}: latest = 2.7.9, verified.`);
+  expect(result.output).toContain(`Pending latest tags: ${f.names[2]}, ${f.names[3]}`);
+  expect(result.output).toContain('Resume this release');
+  expect(result.output).not.toContain('verified and promoted');
+  expect(f.state().elapsed).toBe(600_000);
+  expect(f.state().calls.filter((args: string[]) => args[0] === 'dist-tag')).toHaveLength(4);
+  const resumed = f.state(); resumed.promotionDelays = {}; resumed.calls = []; f.save(resumed);
+  expect(f.execute('publish-npm-packages.ts').code).toBe(0);
+  expect(f.state().calls.filter((args: string[]) => args[0] === 'publish')).toEqual([]);
+
+  const superseded = f.state(); superseded.elapsed = 0; superseded.calls = [];
+  superseded.promotionDelays = { [f.names[2]!]: 60_000 }; superseded.newerTagAt = 10_000; f.save(superseded);
+  const advanced = f.execute('publish-npm-packages.ts');
+  expect(advanced.code).toBe(1);
+  expect(advanced.output).toContain('advanced to 9.0.0');
+  expect(advanced.output).not.toContain('verified and promoted');
+  expect(f.state().elapsed).toBe(10_000);
+  expect(f.state().calls.filter((args: string[]) => args[0] === 'dist-tag')).toHaveLength(4);
 }, 30_000);
 
 test('local publishing requires a token and successful macOS smoke; CI cannot fill in a missing macOS package', () => {

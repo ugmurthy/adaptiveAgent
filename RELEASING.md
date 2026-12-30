@@ -152,6 +152,18 @@ command waits for that exact run to succeed, then promotes the macOS package's
 `latest` (or `preview`) tag using your local token. Successful command completion
 means this sequence finished, not merely that CI started.
 
+Channel verification also polls pending tags together every 10 seconds for up to
+10 minutes after submitting the tag updates, separately from package visibility.
+It reports each confirmed tag and the remaining tags. Older or missing registry
+values can reflect propagation; a newer version stops verification immediately
+instead of retrying a backward update. This applies to both GitHub promotion and
+the final local macOS promotion. The publish job allows 30 minutes for both wait
+phases and the release checks.
+
+If tag verification times out, the updates may already have taken effect. The
+command reports pending tags and refuses to claim success. Retry recovery with
+the retained artifacts; do not rebuild or republish existing package versions.
+
 npm and GitHub cannot commit atomically. A failure during promotion can leave
 channel pointers temporarily different. Recovery skips only byte-identical
 published versions and refuses conflicting bytes or backward npm channel moves.

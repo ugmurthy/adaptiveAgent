@@ -226,9 +226,25 @@ async function publish(local = false, promote = false): Promise<void> {
     if (local) localNpm(args);
     else run(['npm', ...args, '--registry', registry], { capture: true });
   }
-  for (const item of promotePackages) {
-    const metadata = await registryMetadata(item.name);
-    if ((metadata?.['dist-tags'] as Record<string, string> | undefined)?.[channel] !== version) throw new Error(`${item.name}'s ${channel} promotion is not visible. Resume this release.`);
+  let pending = promotePackages;
+  const deadline = Date.now() + 10 * 60_000;
+  while (pending.length) {
+    const visible = await Promise.all(pending.map(async (item) => {
+      const metadata = await registryMetadata(item.name);
+      const current = (metadata?.['dist-tags'] as Record<string, string> | undefined)?.[channel];
+      if (current && Bun.semver.order(current, version) > 0) throw new Error(`${item.name}'s ${channel} advanced to ${current} while verifying ${version}. Stop and inspect the newer release; do not move the channel backward.`);
+      return current === version;
+    }));
+    pending = pending.filter((item, index) => {
+      if (visible[index]) console.log(`${item.name}: ${channel} = ${version}, verified.`);
+      return !visible[index];
+    });
+    if (!pending.length) break;
+    const remaining = deadline - Date.now();
+    const status = `Verified ${promotePackages.length - pending.length}/${promotePackages.length} ${channel} tags. Pending ${channel} tags: ${pending.map((item) => item.name).join(', ')}.`;
+    if (remaining <= 0) throw new Error(`npm ${channel} promotion verification timed out after 10 minutes. ${status} Tag updates were submitted and may still propagate. Resume this release with the retained artifacts; do not rebuild or republish packages.`);
+    console.log(`${status} Checking again in ${Math.ceil(Math.min(10_000, remaining) / 1000)}s; ${Math.ceil(remaining / 1000)}s remaining.`);
+    await Bun.sleep(Math.min(10_000, remaining));
   }
   console.log(`${local ? 'Local macOS package' : 'GitHub-managed packages'} verified and promoted to ${channel} at ${version}.`);
 }
