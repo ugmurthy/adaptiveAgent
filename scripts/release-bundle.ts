@@ -5,7 +5,7 @@ import { packageDirectories, releaseAssetNames, releaseTag, repository, root, ru
 const tag = releaseTag();
 const dist = resolve(process.env.ADAPTIVE_AGENT_RELEASE_WORK_DIR ?? resolve(root, 'dist'));
 const name = `release-bundle-${tag}.tar.gz`;
-const archive = resolve(dist, name);
+const archive = resolve(process.env.ADAPTIVE_AGENT_BUNDLE_ARCHIVE ?? resolve(dist, name));
 const expected = new Set([
   'release/', 'npm-tarballs/', 'npm-tarballs/release-manifest.json',
   ...releaseAssetNames(tag).map((file) => `release/${file}`),
@@ -29,18 +29,33 @@ try {
   if (action === '--import') {
     const digest = process.env.ADAPTIVE_AGENT_BUNDLE_SHA256;
     if (!digest || !/^[a-f0-9]{64}$/.test(digest)) throw new Error('Supply the exact local bundle SHA-256 as ADAPTIVE_AGENT_BUNDLE_SHA256.');
-    if (!release?.assets.some((asset) => asset.name === name)) throw new Error('The selected release has no retained local bundle.');
-    run(['gh', 'release', 'download', tag, '--repo', repository, '--pattern', name, '--dir', dist, '--clobber']);
+    const asset = release?.assets.find((asset) => asset.name === name);
+    if (!asset) throw new Error('The selected release has no retained local bundle.');
+    if (asset.digest != null && !/^sha256:[a-f0-9]{64}$/.test(asset.digest)) throw new Error('GitHub supplied an unsupported or malformed bundle digest. Refusing to continue.');
+    if (asset.digest && asset.digest !== `sha256:${digest}`) throw new Error('Uploaded bundle digest differs from the dispatched digest. Nothing extracted or published.');
+    if (existsSync(archive) && sha256(readFileSync(archive)) !== digest) throw new Error('Local bundle differs from the dispatched digest. Nothing extracted or published.');
+    if (!existsSync(archive)) {
+      if (archive !== resolve(dist, name)) throw new Error('The supplied local bundle path does not exist.');
+      run(['gh', 'release', 'download', tag, '--repo', repository, '--pattern', name, '--dir', dist]);
+    } else if (!asset.digest) {
+      const temp = mkdtempSync(resolve(dist, 'verify-remote-'));
+      try {
+        run(['gh', 'release', 'download', tag, '--repo', repository, '--pattern', name, '--dir', temp]);
+        if (sha256(readFileSync(resolve(temp, name))) !== digest) throw new Error('Uploaded bundle digest differs from the dispatched digest. Nothing extracted or published.');
+      } finally { rmSync(temp, { recursive: true, force: true }); }
+    } else {
+      console.log('GitHub recorded SHA-256 matches the local bundle; no download needed.');
+    }
     if (sha256(readFileSync(archive)) !== digest) throw new Error('Uploaded bundle digest differs from the dispatched digest. Nothing extracted or published.');
     checkArchive();
     // Validate names and file types before extraction, including on recovery.
     rmSync(resolve(dist, 'release'), { recursive: true, force: true });
     rmSync(resolve(dist, 'npm-tarballs'), { recursive: true, force: true });
     run(['tar', '-xzf', archive, '-C', dist, '--no-same-owner']);
-    run(['bun', 'scripts/publish-npm-packages.ts', '--validate-macos']);
+    run(['bun', resolve(import.meta.dir, 'publish-npm-packages.ts'), '--validate-macos']);
     console.log(`Imported exact local bundle for ${tag}.`);
   } else {
-    run(['bun', 'scripts/publish-npm-packages.ts', '--validate-macos']);
+    run(['bun', resolve(import.meta.dir, 'publish-npm-packages.ts'), '--validate-macos']);
     if (!existsSync(archive)) run(['tar', '-czf', archive, '-C', dist, 'release', 'npm-tarballs'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
     checkArchive();
     const retained = run(['tar', '-xOf', archive, 'npm-tarballs/release-manifest.json'], { capture: true });
@@ -52,7 +67,7 @@ try {
     try {
       // Validate the bytes inside an existing archive too, before any npm write.
       run(['tar', '-xzf', archive, '-C', temp, '--no-same-owner']);
-      run(['bun', 'scripts/publish-npm-packages.ts', '--validate-macos'], { env: {
+      run(['bun', resolve(import.meta.dir, 'publish-npm-packages.ts'), '--validate-macos'], { env: {
         ...process.env,
         ADAPTIVE_AGENT_RELEASE_DIR: resolve(temp, 'release'),
         ADAPTIVE_AGENT_BUNDLE_DIR: resolve(temp, 'npm-tarballs'),

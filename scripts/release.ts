@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { resolve } from 'node:path';
 import { packageDirectories, registryMetadata, repository, root, run, sha256, validVersion, version } from './release-common.js';
 
-const usage = 'Usage: bun run release -- <patch|minor|major|X.Y.Z[-preview.N]> [--dry-run|--push]\n       bun run release -- resume vX.Y.Z [--bundle-sha256 SHA256] [--dry-run|--push]';
+const usage = 'Usage: bun run release -- <patch|minor|major|X.Y.Z[-preview.N]> [--dry-run|--push]\n       bun run release -- resume vX.Y.Z [--bundle-sha256 SHA256] [--dry-run|--push]\n       bun run release -- recover vX.Y.Z --bundle-sha256 SHA256 [--dry-run|--push]';
 const authToken = process.env.NODE_AUTH_TOKEN;
 delete process.env.NODE_AUTH_TOKEN;
 delete process.env.NPM_TOKEN;
@@ -12,6 +12,10 @@ async function main(): Promise<void> {
   const args = process.argv.slice(2).filter((arg) => arg !== '--');
   if (!args.length || args.includes('--help')) { console.log(usage); return; }
   const action = args.shift()!;
+  if (action === 'recover') {
+    run(['bun', resolve(import.meta.dir, 'release-recovery.ts'), ...args], { env: npmEnv });
+    return;
+  }
   const resumeTag = action === 'resume' ? args.shift() : undefined;
   const digestIndex = args.indexOf('--bundle-sha256');
   const digest = digestIndex >= 0 ? args.splice(digestIndex, 2)[1] : undefined;

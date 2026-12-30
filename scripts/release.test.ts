@@ -13,13 +13,13 @@ function fixture(version = '2.7.9') {
   const path = mkdtempSync(resolve(base, 'release-test-'));
   fixtures.push(path);
   const write = (name: string, data: string) => { mkdirSync(dirname(resolve(path, name)), { recursive: true }); writeFileSync(resolve(path, name), data); };
-  for (const file of ['release.ts', 'release-common.ts', 'publish-npm-packages.ts', 'release-bundle.ts']) {
+  for (const file of ['release.ts', 'release-recovery.ts', 'release-common.ts', 'publish-npm-packages.ts', 'release-bundle.ts']) {
     mkdirSync(resolve(path, 'scripts'), { recursive: true });
     cpSync(resolve(root, 'scripts', file), resolve(path, 'scripts', file));
   }
   write('packages/cli/package.json', JSON.stringify({ name: '@adaptive-agent/cli', version }));
   write('bun.lock', 'fixture workspace version');
-  write('.gitignore', 'dist/\nremote/\nstate.json\nmock.ts\n');
+  write('.gitignore', 'dist/\nremote/\nstate.json\nmock.ts\n.amp/\n');
   const git = (...args: string[]) => {
     const result = Bun.spawnSync(['git', ...args], { cwd: path, stdout: 'pipe', stderr: 'pipe' });
     if (result.exitCode) throw new Error(result.stderr.toString());
@@ -49,22 +49,34 @@ function fixture(version = '2.7.9') {
     const original = Bun.spawnSync;
     const result = (value = '', code = 0) => ({ exitCode: code, stdout: Buffer.from(value), stderr: Buffer.alloc(0), success: code === 0 });
     Bun.spawnSync = (argv, options) => {
-      const args = Array.isArray(argv) ? argv : argv.cmd;
+      const args = [...(Array.isArray(argv) ? argv : argv.cmd)];
+      const script = args[1];
+      if (args[0] === 'bun' && args[1].includes('/scripts/')) args[1] = 'scripts/' + args[1].split('/').at(-1);
       const state = load();
-      if (options?.env?.NODE_AUTH_TOKEN && args[0] !== 'npm' && !args.some(arg => ['--check-local', '--macos-smoke', '--publish-macos', '--promote-macos', 'resume'].includes(arg))) {
+      if (options?.env?.NODE_AUTH_TOKEN && args[0] !== 'npm' && !args.some(arg => ['--check-local', '--macos-smoke', '--publish-macos', '--promote-macos', 'resume'].includes(arg)) && args[1] !== 'scripts/release-recovery.ts') {
         state.credentialLeak = true; save(state);
       }
       if (args[0] === 'gh') {
         if (args[1] === 'repo') return result(JSON.stringify({nameWithOwner: 'ugmurthy/adaptiveAgent', defaultBranchRef: {name: 'main'}}));
         if (args[1] === 'variable') return result(JSON.stringify(state.notReady ? [] : [{name: 'NPM_TRUSTED_PUBLISHING_READY', value: 'true'}]));
-        if (args[1] === 'api') return args.includes('--slurp') ? result(JSON.stringify([state.release ? [state.release] : []])) : result(state.protected ? 'true' : 'false');
+        if (args[1] === 'api') {
+          if (args[2].includes('/actions/runs/')) return result(JSON.stringify({path: state.wrongWorkflow ? 'different.yml' : '.github/workflows/release.yml'}));
+          return args.includes('--slurp') ? result(JSON.stringify([state.release ? [state.release] : []])) : result(state.protected ? 'true' : 'false');
+        }
         if (args[1] === 'auth') return result();
         state.calls.push(args); save(state);
         if (args[1] === 'workflow') return result();
         if (args[1] === 'run') {
-          if (args[2] === 'list') return result(JSON.stringify([{databaseId: 123, headSha: ${JSON.stringify(commit)}, createdAt: new Date().toISOString()}]));
-          if (args[2] === 'watch') return result('', state.ciFailure ? 1 : 0);
-          if (args[2] === 'view') return result(JSON.stringify({workflowName: 'release', headSha: state.wrongCiCommit ? 'different' : ${JSON.stringify(commit)}, status: 'completed', conclusion: state.ciFailure ? 'failure' : 'success'}));
+          if (args[2] === 'list') return result(JSON.stringify([{databaseId: 123, headSha: state.toolingCommit ?? ${JSON.stringify(commit)}, displayTitle: state.title, createdAt: new Date().toISOString()}]));
+          if (args[2] === 'watch') {
+            if (state.recovery && !state.ciFailure) {
+              const bundle = JSON.parse(readFileSync(${JSON.stringify(resolve(path, 'dist/npm-tarballs/release-manifest.json'))}, 'utf8'));
+              for (const item of bundle.packages) state.published[item.name] = item.integrity;
+              save(state);
+            }
+            return result('', state.ciFailure ? 1 : 0);
+          }
+          if (args[2] === 'view') return result(JSON.stringify({workflowName: 'release', headSha: state.wrongCiCommit ? 'different' : state.toolingCommit ?? ${JSON.stringify(commit)}, headBranch: 'main', displayTitle: state.wrongTitle ? 'different bundle' : state.title, event: 'workflow_dispatch', status: 'completed', conclusion: state.ciFailure ? 'failure' : 'success'}));
         }
         if (args[1] === 'release') {
           const name = 'release-bundle-v${version}.tar.gz';
@@ -82,7 +94,7 @@ function fixture(version = '2.7.9') {
         }
         throw Error('Unexpected gh operation');
       }
-      if (args[0] === 'git' && args[1] === 'ls-remote') return result(args.includes('--tags') ? 'old refs/tags/v2.7.8' : ${JSON.stringify(commit + '\trefs/heads/main')});
+      if (args[0] === 'git' && args[1] === 'ls-remote') return result(args.includes('--tags') ? 'old refs/tags/v2.7.8' : args.some(arg => arg.startsWith('refs/tags/')) ? ${JSON.stringify(commit + '\trefs/tags/v' + version)} : (state.toolingCommit ?? ${JSON.stringify(commit)}) + '\trefs/heads/main');
       if (args[0] === 'git' && args[1] === 'push') {
         if (!args.includes('--atomic')) throw Error('A release push must be atomic');
         state.calls.push(args); save(state); return result();
@@ -94,9 +106,10 @@ function fixture(version = '2.7.9') {
           return result();
         }
         if (args[1].endsWith('release.ts') && args[2] === 'resume') { state.calls.push(['continue', ...args.slice(2)]); save(state); return result(); }
+        if (args[1] === 'scripts/release-recovery.ts') return original([process.execPath, '--preload', ${JSON.stringify(resolve(path, 'mock.ts'))}, script, ...args.slice(2)], options);
         if (args[1] === 'scripts/publish-npm-packages.ts' || args[1] === 'scripts/smoke-release.ts' || args[1] === 'scripts/release-bundle.ts') {
           state.calls.push(args.slice(1)); save(state);
-          if (args[2] === '--validate' || args[2] === '--validate-macos') return original([process.execPath, '--preload', ${JSON.stringify(resolve(path, 'mock.ts'))}, ...args.slice(1)], options);
+          if (['--validate', '--validate-macos', '--import', '--status'].includes(args[2]) || state.recovery && args[2] === '--promote-macos') return original([process.execPath, '--preload', ${JSON.stringify(resolve(path, 'mock.ts'))}, script, ...args.slice(2)], options);
           if (args[2] === '--stage') {
             if (state.failStage) return result('', 1);
             writeFileSync(resolve(options.env.ADAPTIVE_AGENT_RELEASE_WORK_DIR, 'release-bundle-v${version}.tar.gz'), 'retained bundle');
@@ -353,3 +366,81 @@ test('resume isolates release artifacts from stale builds and stops after stagin
   expect(f.git('status', '--porcelain')).toBe('');
   expect(f.state().credentialLeak).toBeUndefined();
 }, 30_000);
+
+test('recovery verifies the original bundle from updated main without builds or publication in dry-run', () => {
+  const f = fixture(); f.packages();
+  expect(f.execute('publish-npm-packages.ts', ['--prepare']).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts', ['--macos-smoke'], f.local).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts', ['--publish-macos'], f.local).code).toBe(0);
+  expect(f.execute('release-bundle.ts', ['--stage']).code).toBe(0);
+  const name = 'release-bundle-v2.7.9.tar.gz';
+  const archive = readFileSync(resolve(f.path, 'dist', name));
+  const digest = createHash('sha256').update(archive).digest('hex');
+  mkdirSync(resolve(f.path, 'dist/releases/v2.7.9'), { recursive: true });
+  writeFileSync(resolve(f.path, 'dist/releases/v2.7.9', name), archive);
+  // Current tooling and package version differ from the immutable artifact source.
+  f.write('packages/cli/package.json', JSON.stringify({ name: '@adaptive-agent/cli', version: '2.7.10' }));
+  f.git('add', '.'); f.git('commit', '-m', 'reviewed recovery tooling');
+  const state = f.state(); state.toolingCommit = f.git('rev-parse', 'HEAD'); state.recovery = true;
+  state.release.assets[0].digest = `sha256:${digest}`; state.failDownload = true; state.calls = []; f.save(state);
+  const args = ['recover', 'v2.7.9', '--bundle-sha256', digest];
+  const result = f.execute('release.ts', [...args, '--dry-run'], f.local);
+  expect(result.code).toBe(0);
+  expect(result.output).toContain('Recovery validation passed');
+  expect(result.output).toContain('no download needed');
+  expect(result.output).toContain('@adaptive-agent/cli-darwin-arm64@2.7.9: public, matching retained integrity');
+  expect(result.output).toContain('@adaptive-agent/cli@2.7.9: not publicly visible');
+  expect(f.state().calls.some((call: string[]) => call.includes('publish') || call.includes('dist-tag') || call.includes('workflow') || call.includes('--prepare') || call.includes('run'))).toBe(false);
+  expect(readFileSync(resolve(f.path, 'dist/releases/v2.7.9', name))).toEqual(archive);
+  expect(f.git('status', '--porcelain')).toBe('');
+  expect(f.git('worktree', 'list', '--porcelain').match(/^worktree /gm)).toHaveLength(1);
+  expect(f.state().credentialLeak).toBeUndefined();
+
+  const mismatch = f.state(); mismatch.release.assets[0].digest = `sha256:${'0'.repeat(64)}`; f.save(mismatch);
+  expect(f.execute('release.ts', [...args, '--push'], f.local).output).toContain('differs from the dispatched digest');
+  const conflict = f.state(); conflict.release.assets[0].digest = `sha256:${digest}`; conflict.published[f.names[0]!] = 'sha512-conflicting'; f.save(conflict);
+  expect(f.execute('release.ts', [...args, '--push'], f.local).output).toContain('differs from the retained tarball');
+  expect(f.state().calls.some((call: string[]) => call.includes('workflow') || call.includes('publish') || call.includes('dist-tag'))).toBe(false);
+
+  const valid = f.state();
+  valid.published[f.names[0]!] = JSON.parse(readFileSync(resolve(f.path, 'dist/npm-tarballs/release-manifest.json'), 'utf8')).packages[0].integrity;
+  valid.title = `release v2.7.9 bundle ${digest}`; valid.ciFailure = true; valid.calls = []; f.save(valid);
+  expect(f.execute('release.ts', [...args, '--push'], f.local).code).toBe(1);
+  expect(f.state().calls.some((call: string[]) => call.includes('--promote-macos'))).toBe(false);
+  const finished = f.state(); finished.ciFailure = false; finished.calls = []; f.save(finished);
+  expect(f.execute('release.ts', [...args, '--push'], f.local)).toMatchObject({ code: 0, output: expect.stringContaining('Recovery completed for v2.7.9') });
+  const calls: string[][] = f.state().calls;
+  expect(calls).toContainEqual(['gh', 'workflow', 'run', 'release.yml', '--repo', 'ugmurthy/adaptiveAgent', '--ref', 'main', '-f', 'recovery_tag=v2.7.9', '-f', `tooling_commit=${state.toolingCommit}`, '-f', `bundle_sha256=${digest}`]);
+  expect(calls.filter(call => call[0] === 'dist-tag')).toEqual([['dist-tag', 'add', '@adaptive-agent/cli-darwin-arm64@2.7.9', 'latest', '--registry', 'https://registry.npmjs.org', '--userconfig', expect.any(String)]]);
+  expect(calls.some(call => call.includes('--publish-macos') || call[0] === 'publish' || call.includes('--prepare') || call.includes('--stage') || call[0] === 'run')).toBe(false);
+  for (const field of ['wrongTitle', 'wrongWorkflow', 'wrongCiCommit']) {
+    const wrong = f.state(); wrong[field] = true; wrong.calls = []; f.save(wrong);
+    expect(f.execute('release.ts', [...args, '--push'], f.local).code).toBe(1);
+    expect(f.state().calls.some((call: string[]) => call[0] === 'dist-tag')).toBe(false);
+    delete wrong[field]; f.save(wrong);
+  }
+  expect(f.state().credentialLeak).toBeUndefined();
+  expect(readFileSync(resolve(f.path, 'dist/releases/v2.7.9', name))).toEqual(archive);
+  expect(f.git('status', '--porcelain')).toBe('');
+}, 30_000);
+
+test('recovery CI requires the reviewed tooling SHA, default-branch workflow identity, source tag, and digest', () => {
+  const f = fixture();
+  const env = {
+    ADAPTIVE_AGENT_RECOVERY_TAG: 'v2.7.9', ADAPTIVE_AGENT_RECOVERY_BRANCH: 'main',
+    ADAPTIVE_AGENT_RELEASE_TOOLING_COMMIT: f.git('rev-parse', 'HEAD'), ADAPTIVE_AGENT_BUNDLE_SHA256: 'a'.repeat(64),
+    GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'main', GITHUB_REF: 'refs/heads/main',
+    GITHUB_SHA: f.git('rev-parse', 'HEAD'), GITHUB_EVENT_NAME: 'workflow_dispatch',
+    GITHUB_WORKFLOW_REF: 'ugmurthy/adaptiveAgent/.github/workflows/release.yml@refs/heads/main',
+  };
+  expect(f.execute('publish-npm-packages.ts', ['--check'], env).code).toBe(0);
+  for (const override of [
+    { GITHUB_REF: 'refs/heads/unreviewed' }, { GITHUB_SHA: 'b'.repeat(40) },
+    { ADAPTIVE_AGENT_RELEASE_TOOLING_COMMIT: 'b'.repeat(40), GITHUB_SHA: 'b'.repeat(40) },
+    { GITHUB_WORKFLOW_REF: 'ugmurthy/adaptiveAgent/.github/workflows/other.yml@refs/heads/main' },
+    { GITHUB_EVENT_NAME: 'push' }, { ADAPTIVE_AGENT_BUNDLE_SHA256: '' },
+    { ADAPTIVE_AGENT_RECOVERY_TAG: 'v2.7.8' }, { NODE_AUTH_TOKEN: 'do-not-fallback' },
+  ]) expect(f.execute('publish-npm-packages.ts', ['--check'], { ...env, ...override }).code).toBe(1);
+  expect(f.state().published).toEqual({});
+  expect(f.state().tags).toEqual({});
+});

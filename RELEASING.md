@@ -176,13 +176,11 @@ digest, paths, file types, checksums, commit, and macOS smoke receipt before use
 It never rebuilds a partially published version. CI also retains extracted
 artifacts for 30 days; the release bundle asset remains until explicitly deleted.
 
-If source must change, use a new reviewed commit and release version. An existing
-tag cannot adopt a newer workflow. In particular, `v0.1.54` contains the read-only
-draft-import bug: rerunning or resuming it still uses that workflow. Start a new
-patch release from updated `main` to include the permission fix. Keep the old tag
-and retained bundle intact; never rebuild or overwrite its partially published
-packages. Completing that same version would require a separately reviewed
-recovery workflow, not the normal resume command.
+If product source must change, use a new reviewed commit and release version.
+An existing tag cannot adopt a newer workflow through ordinary `resume`.
+For example, `v0.1.54` contains the read-only draft-import bug: rerunning or
+resuming it still uses that workflow. The explicit `recover` path below can use
+updated release tooling with original artifacts; it cannot repair faulty binaries.
 
 `v0.1.55` imports successfully but its Windows CLI exits without running the
 command because Bun's compiled `import.meta.main` check is false. Do not promote
@@ -197,6 +195,71 @@ it, tag/push that exact commit through your
 authorized process, then run `release -- resume <tag> --push` on that commit.
 Tag push alone no longer starts publishing; the local command stages the bundle
 before dispatching CI. It refuses to bypass branch protection.
+
+## Recover v0.1.56 with updated diagnostics, without rebuilding
+
+First commit and push the recovery tooling and `release.yml` changes to `main`.
+Then use your clean, updated `main` checkout on the Apple Silicon Mac, rather
+than checking out the old release tag. The tooling must exactly match remote
+`main`; `recover` refuses local-only or uncommitted tooling.
+
+The following command only validates original source, the retained bundle and
+macOS smoke receipt, and public npm integrity. It does not build, execute smoke
+tests, publish packages, change npm channels or GitHub releases, or dispatch CI:
+
+```sh copy Copy Recovery Validation
+git switch main
+git pull --ff-only
+git fetch origin --tags
+bun run release -- recover v0.1.56 \
+  --bundle-sha256 23299ca501ba42e4d5ea338b65bc5a24b4990d5afa7ba64b01775f6154aca8cf \
+  --dry-run
+```
+
+Recovery compares the archive in `dist/releases/v0.1.56/` with the pinned digest
+and GitHub's recorded digest. Matching digests avoid a bundle download. If local
+bytes were lost, it downloads the retained bundle into scratch storage; if
+GitHub has no digest, it downloads a comparison copy. Missing artifacts, changed
+bytes, a different source commit, stale smoke evidence, or conflicting npm
+integrity stop recovery before publication. It never changes the original bundle,
+source tag, or existing package versions. The macOS package must already be public
+with matching integrity; recovery will not republish it.
+
+When you are ready to publish the remaining packages, ensure `NODE_AUTH_TOKEN`
+is still available for final local macOS channel promotion, then run:
+
+```sh copy Copy Recovery Command
+bun run release -- recover v0.1.56 \
+  --bundle-sha256 23299ca501ba42e4d5ea338b65bc5a24b4990d5afa7ba64b01775f6154aca8cf \
+  --push
+```
+
+This reruns the retained native Mac smoke tests without rebuilding, then dispatches
+the reviewed `main` workflow with the original tag, exact bundle digest, and
+tooling commit pinned separately. GitHub reruns Linux/Windows smoke tests and
+publishes only missing, CI-managed packages via OIDC. Existing versions must
+match the retained tarballs. The command waits for that specific workflow, tag,
+and digest to succeed before using your local token to promote macOS. Keep it
+running. Retry the same `recover` command after resolving a reported failure;
+do not bump the version, rebuild, or rerun the old tagged workflow for diagnostics.
+
+npm failures now print allowlisted error codes, HTTP status numbers, and static
+recovery advice without exposing raw npm output or credentials. A safe JSON
+report remains under `.amp/in/orb-backup/npm-diagnostics/`; failed CI publish jobs
+also upload `npm-failure-diagnostics` for 14 days. Successful publish calls print
+an acceptance message, followed by a separate public-visibility/integrity check.
+Acceptance does not guarantee immediate public availability.
+
+- Authentication/permission errors require checking the relevant token or npm
+  trusted publisher. Token presence or `npm whoami` alone does not prove write access.
+- A staged-version conflict means npm already holds the version. Inspect npm's
+  staged/review status and public registry metadata before retrying. Approve a
+  stage only after verifying it matches the retained package; never remove or
+  replace it blindly.
+- If npm accepted a package but it remains absent publicly, wait for registry
+  review or required approval. If it remains stuck, contact npm support. The old
+  CI error cannot be recovered retroactively because that run discarded stderr;
+  the next attempt will distinguish recognized npm failures safely.
 
 ## Build without publishing
 

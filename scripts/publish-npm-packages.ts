@@ -52,8 +52,20 @@ function checkEnvironment(local = false): void {
     console.log('Local npm authentication passed. Package write permission is proven only by an actual publish.');
     return;
   }
-  if (process.env.GITHUB_ACTIONS !== 'true' || process.env.GITHUB_REPOSITORY !== repository || process.env.GITHUB_REF_TYPE !== 'tag') {
+  const recovery = process.env.ADAPTIVE_AGENT_RECOVERY_TAG;
+  if (process.env.GITHUB_ACTIONS !== 'true' || process.env.GITHUB_REPOSITORY !== repository || !recovery && process.env.GITHUB_REF_TYPE !== 'tag') {
     throw new Error('Publishing is allowed only from this repository\'s GitHub Actions release tag workflow. Use bun run release locally.');
+  }
+  if (recovery) {
+    const branch = process.env.ADAPTIVE_AGENT_RECOVERY_BRANCH;
+    const tooling = process.env.ADAPTIVE_AGENT_RELEASE_TOOLING_COMMIT;
+    if (!branch || !tooling || !/^[a-f0-9]{40}$/.test(tooling) || process.env.GITHUB_SHA !== tooling ||
+      process.env.GITHUB_REF !== `refs/heads/${branch}` || process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
+      process.env.GITHUB_WORKFLOW_REF !== `${repository}/.github/workflows/release.yml@refs/heads/${branch}` ||
+      run(['git', 'rev-parse', 'HEAD'], { cwd: resolve(import.meta.dir, '..'), capture: true }) !== tooling) {
+      throw new Error('Recovery requires the pinned release.yml tooling commit dispatched from the repository default branch.');
+    }
+    if (!/^[a-f0-9]{64}$/.test(process.env.ADAPTIVE_AGENT_BUNDLE_SHA256 ?? '')) throw new Error('Recovery requires the pinned bundle SHA-256.');
   }
   if (process.env.NPM_TRUSTED_PUBLISHING_READY !== 'true') throw new Error('Configure trusted publishing for the four GitHub-managed npm packages, then set the GitHub variable NPM_TRUSTED_PUBLISHING_READY=true. See RELEASING.md.');
   if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL || !process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) throw new Error('Missing GitHub OIDC credentials. Grant the release job id-token: write.');
@@ -146,7 +158,7 @@ async function verifyPublished(item: ReleaseManifest['packages'][number], wait: 
     }
     if (wait && attempt < 7) await Bun.sleep(5000);
   }
-  if (wait) throw new Error(`${item.name}@${version} is not visible on npm yet. Resume this release with the retained artifacts.`);
+  if (wait) throw new Error(`${item.name}@${version} is not visible on npm yet. npm acceptance can precede public visibility or require stage approval. Check registry/stage status before retrying; keep the retained artifacts and do not rebuild.`);
   return false;
 }
 
@@ -161,16 +173,30 @@ async function publish(local = false, promote = false): Promise<void> {
     if (!existing.every(Boolean)) throw new Error('Every exact npm package must exist before macOS promotion.');
     const runId = process.env.ADAPTIVE_AGENT_RELEASE_RUN_ID;
     if (!runId || !/^\d+$/.test(runId)) throw new Error('macOS promotion requires the successful GitHub release run ID.');
-    const result = JSON.parse(run(['gh', 'run', 'view', runId, '--repo', repository, '--json', 'headSha,workflowName,status,conclusion'], { capture: true }));
-    if (result.workflowName !== 'release' || result.status !== 'completed' || result.conclusion !== 'success' || result.headSha !== manifest.commit) throw new Error('GitHub must successfully finish this exact release commit before macOS promotion.');
+    const recovery = process.env.ADAPTIVE_AGENT_RECOVERY_TAG;
+    const result = JSON.parse(run(['gh', 'run', 'view', runId, '--repo', repository, '--json', 'headSha,headBranch,displayTitle,event,workflowName,status,conclusion'], { capture: true }));
+    const expectedCommit = recovery ? process.env.ADAPTIVE_AGENT_RELEASE_TOOLING_COMMIT : manifest.commit;
+    if (result.workflowName !== 'release' || result.status !== 'completed' || result.conclusion !== 'success' || !expectedCommit || result.headSha !== expectedCommit) throw new Error('GitHub must successfully finish this exact release commit before macOS promotion.');
+    if (recovery) {
+      const workflow = JSON.parse(run(['gh', 'api', `repos/${repository}/actions/runs/${runId}`], { capture: true }));
+      if (workflow.path !== '.github/workflows/release.yml' || result.event !== 'workflow_dispatch' ||
+        result.headBranch !== process.env.ADAPTIVE_AGENT_RECOVERY_BRANCH ||
+        result.displayTitle !== `release ${tag} bundle ${process.env.ADAPTIVE_AGENT_BUNDLE_SHA256}`) {
+        throw new Error('Successful recovery run must match the workflow, tooling commit, target tag, and exact bundle digest before macOS promotion.');
+      }
+    }
   }
   for (const [index, item] of manifest.packages.entries()) {
     if (promote) break;
     if (local && index !== 0) continue;
     if (!existing[index]) {
+      console.log(`Publishing retained ${item.name}@${version} with ${local ? 'local token authentication' : 'GitHub trusted publishing'}; raw npm output is withheld.`);
       const args = ['publish', resolve(bundleDir, item.filename), '--ignore-scripts', '--provenance=false', '--access', 'public', '--tag', `release-${version.replaceAll('.', '-')}`];
       if (local) localNpm(args);
       else run(['npm', ...args, '--registry', registry], { capture: true });
+      console.log(`npm accepted ${item.name}@${version}; checking public visibility and matching integrity before continuing.`);
+    } else {
+      console.log(`Reusing published ${item.name}@${version}; retained integrity matches. No publish needed.`);
     }
     await verifyPublished(item, true);
   }
@@ -201,6 +227,16 @@ try {
     case '--check-local': checkEnvironment(true); break;
     case '--prepare': prepare(); break;
     case '--validate': validateBundle(); console.log(`Retained artifacts verified for ${tag}.`); break;
+    case '--status': {
+      const manifest = validateBundle();
+      requireMacosSmoke(manifest);
+      for (const [index, item] of manifest.packages.entries()) {
+        const published = await verifyPublished(item, false);
+        console.log(`${item.name}@${version}: ${published ? 'public, matching retained integrity' : 'not publicly visible'}.`);
+        if (index === 0 && !published) throw new Error('Recovery requires the original macOS package to be publicly visible with matching integrity. Check npm stage/review status; recovery never republishes it.');
+      }
+      break;
+    }
     case '--macos-smoke': {
       checkEnvironment(true);
       const manifest = validateBundle();
@@ -214,7 +250,7 @@ try {
     case '--promote-macos': await publish(true, true); break;
     case '--validate-macos': requireMacosSmoke(validateBundle()); break;
     case undefined: await publish(); break;
-    default: throw new Error('Usage: bun scripts/publish-npm-packages.ts [--check|--check-local|--prepare|--validate|--macos-smoke|--publish-macos|--promote-macos|--validate-macos]');
+    default: throw new Error('Usage: bun scripts/publish-npm-packages.ts [--check|--check-local|--prepare|--validate|--status|--macos-smoke|--publish-macos|--promote-macos|--validate-macos]');
   }
 } catch (error) {
   console.error(`release: ${(error as Error).message}`);
