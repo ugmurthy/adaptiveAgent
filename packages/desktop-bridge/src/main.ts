@@ -14,8 +14,6 @@ import {
 } from './protocol.js';
 import { DesktopRuntime } from './runtime.js';
 
-console.error('runtime-startup-probe', JSON.stringify({ argv: Bun.argv, path: import.meta.path, url: import.meta.url, execPath: process.execPath }));
-
 if (Bun.argv[2] === CLI_CHILD_MODE) {
   void runCliChild(Bun.argv.slice(3));
 } else {

@@ -13,7 +13,6 @@ export class ProcessCliExecutor implements CliExecutor {
   async execute(request: CliExecutionRequest): Promise<CliExecutionResult> {
     if (this.closing) throw new Error('The CLI executor is shutting down.');
 
-    console.error('runtime-spawn-probe', JSON.stringify({ entrypointPath: this.entrypointPath, url: import.meta.url, args: this.childArguments(request.argv) }));
     const child = spawn(process.execPath, this.childArguments(request.argv), {
       env: childEnvironment(request.environment),
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -77,8 +76,9 @@ export class ProcessCliExecutor implements CliExecutor {
 }
 
 function isCompiledEntrypoint(entrypointPath: string): boolean {
-  // Windows compiled paths use a drive prefix and backslashes, e.g. B:\$bunfs\root\main.ts.
-  return /^(?:[A-Za-z]:)?\/\$bunfs\//.test(entrypointPath.replaceAll('\\', '/')) || import.meta.url.startsWith('file:///$bunfs/');
+  // Bun uses /$bunfs/ on Unix and B:\~BUN\root\main.js on Windows.
+  const path = entrypointPath.replaceAll('\\', '/');
+  return path.startsWith('/$bunfs/') || /^[A-Za-z]:\/~BUN\//.test(path) || import.meta.url.startsWith('file:///$bunfs/');
 }
 
 function childEnvironment(overrides: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {

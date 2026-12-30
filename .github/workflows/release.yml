@@ -10,36 +10,60 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.14
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
       - run: bun install --frozen-lockfile
-      - name: Cross-compile Windows startup probe
+      - name: Build validation artifacts without publishing
         run: |
           export GITHUB_REF_NAME=v0.1.55
-          bun run --cwd packages/gateway-protocol build
-          bun run --cwd packages/gateway-client build
-          bun scripts/build-cli.ts bun-windows-x64 dist/probe
+          sh scripts/build-release-assets.sh
+          sh scripts/build-npm-packages.sh
+          bun scripts/publish-npm-packages.ts --prepare
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-runtime-probe
-          path: dist/probe/agent-runtime.exe
+          name: fixed-validation-only
+          path: |
+            dist/release
+            dist/npm-tarballs
           retention-days: 2
 
-  windows-runtime-probe:
+  fixed-native-smoke:
     needs: build
-    runs-on: windows-2025
-    timeout-minutes: 10
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
       - uses: actions/download-artifact@v4
         with:
-          name: windows-runtime-probe
-          path: dist/probe
-      - run: bun scripts/windows-runtime-probe.ts
+          name: fixed-validation-only
+          path: dist
+      - name: Native npm command regression
+        run: bun test scripts/release.test.ts -t 'release runner invokes native npm'
+      - name: Archive and runtime smoke without publishing
+        shell: pwsh
+        run: |
+          $env:GITHUB_REF_NAME = 'v0.1.55'
+          bun scripts/smoke-release.ts
+      - name: npm smoke without publishing
+        if: always()
+        shell: pwsh
+        run: |
+          $env:GITHUB_REF_NAME = 'v0.1.55'
+          bun scripts/smoke-release.ts --npm
