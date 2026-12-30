@@ -49,12 +49,14 @@ jobs:
           tar --version
       - name: Prove old tooling fails under the same Bash PATH
         run: |
-          if bun scripts/smoke-release.ts; then
+          if GITHUB_REF_NAME=v0.1.56 bun scripts/smoke-release.ts > "$RUNNER_TEMP/old-smoke.log" 2>&1; then
             echo 'Expected original Windows archive extraction to fail'
             exit 1
           fi
+          cat "$RUNNER_TEMP/old-smoke.log"
+          grep -F 'Cannot connect to D: resolve failed' "$RUNNER_TEMP/old-smoke.log"
       - name: Native tar regression
-        run: bun test "$RELEASE_SCRIPTS/release.test.ts" --test-name-pattern 'release runner extracts drive-letter'
+        run: bun test "./$RELEASE_SCRIPTS/release.test.ts" --test-name-pattern 'release runner extracts drive-letter'
       - name: Validate exact retained artifacts
         run: bun "$RELEASE_SCRIPTS/publish-npm-packages.ts" --validate-macos
       - name: Fixed archive and runtime smoke without publishing
