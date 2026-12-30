@@ -4,69 +4,23 @@ on:
   workflow_dispatch:
     inputs:
       bundle_sha256:
-        description: 'SHA-256 of the immutable local bundle staged on this release tag'
         required: true
         type: string
 
-# Serialize releases across versions, including final npm/GitHub promotion.
-concurrency:
-  group: adaptive-agent-release
-  cancel-in-progress: false
-
+# Diagnostic branch only: no release writes, npm credentials, OIDC, or publishing.
 permissions:
   contents: read
-
-env:
-  NPM_TRUSTED_PUBLISHING_READY: ${{ vars.NPM_TRUSTED_PUBLISHING_READY }}
-  ADAPTIVE_AGENT_BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
-  # Binaries are built on the maintainer's Mac, not by a CI build.
-  NPM_CONFIG_PROVENANCE: 'false'
+  actions: read
 
 jobs:
-  import:
-    runs-on: ubuntu-24.04
+  windows-diagnostic:
+    runs-on: windows-2025
     timeout-minutes: 15
-    permissions:
-      # GitHub hides draft releases from tokens without push access.
-      contents: write
-      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: v0.1.55
           fetch-depth: 0
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.10
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24.16.0'
-      - run: npm install --global npm@11.21.0
-      - name: Check release tag and OIDC configuration
-        run: bun scripts/publish-npm-packages.ts --check
-      - name: Import the pinned local bundle
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bun scripts/release-bundle.ts --import
-      - name: Retain exact artifacts before smoke tests or publishing
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-bundle
-          path: |
-            dist/release
-            dist/npm-tarballs
-          retention-days: 30
-          if-no-files-found: error
-
-  smoke:
-    needs: import
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.10
@@ -76,79 +30,46 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: release-bundle
+          run-id: 52714495212
+          github-token: ${{ github.token }}
           path: dist
-      - run: bun scripts/publish-npm-packages.ts --validate-macos
-      - run: bun scripts/smoke-release.ts
-      - run: bun scripts/smoke-release.ts --npm
-
-  publish:
-    needs: [import, smoke]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: write
-      id-token: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.10
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24.16.0'
-      - run: npm install --global npm@11.21.0
-      - uses: actions/download-artifact@v4
-        with:
-          name: release-bundle
-          path: dist
-      - run: bun scripts/publish-npm-packages.ts --check
-      - run: bun scripts/publish-npm-packages.ts --validate-macos
-      - name: Stage GitHub assets without changing latest
-        shell: bash
+      - name: Compare direct, Node, and Bun capture of the exact released binary
+        shell: pwsh
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)
-          else
-            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes
-            draft=true
-          fi
-          # A completed release can be verified on retry, never overwritten.
-          if [[ "$draft" == true ]]; then
-            gh release upload "$GITHUB_REF_NAME" dist/release/* --clobber
-          fi
-          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/staged-release" \
-            --pattern 'adaptive-agent-*' --pattern 'install.*' --pattern checksums.txt
-          cmp dist/release/checksums.txt "$RUNNER_TEMP/staged-release/checksums.txt"
-          (cd "$RUNNER_TEMP/staged-release" && sha256sum -c checksums.txt)
-      - name: Publish and verify npm before promoting the installer
-        run: bun scripts/publish-npm-packages.ts
-      - name: Publish verified GitHub release
-        shell: bash
+          $out = Join-Path $env:RUNNER_TEMP 'windows-release-probe'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          tar -xf dist/release/adaptive-agent-v0.1.55-windows-x64.zip -C $out
+          $env:PROBE_BINARY = Join-Path $out 'adaptive-agent.exe'
+          Write-Output 'Direct PowerShell invocation:'
+          & $env:PROBE_BINARY --version --output json
+          Write-Output "Direct exit: $LASTEXITCODE"
+          @'
+          import {spawnSync} from 'node:child_process';
+          for (let i = 0; i < 3; i++) {
+            const r = spawnSync(process.env.PROBE_BINARY, ['--version', '--output', 'json'], {encoding:'utf8', timeout:60000});
+            console.log(JSON.stringify({caller:'Node', status:r.status, stdout:r.stdout, stderr:r.stderr, error:r.error?.message}));
+          }
+          '@ | Set-Content "$out/node.mjs"
+          node "$out/node.mjs"
+          @'
+          for (let i = 0; i < 3; i++) {
+            const r = Bun.spawnSync([process.env.PROBE_BINARY, '--version', '--output', 'json'], {stdout:'pipe', stderr:'pipe', timeout:60000});
+            console.log(JSON.stringify({caller:'Bun sync', status:r.exitCode, stdout:r.stdout.toString(), stderr:r.stderr.toString()}));
+          }
+          for (let i = 0; i < 3; i++) {
+            const r = Bun.spawn([process.env.PROBE_BINARY, '--version', '--output', 'json'], {stdout:'pipe', stderr:'pipe'});
+            const [stdout, stderr, status] = await Promise.all([new Response(r.stdout).text(), new Response(r.stderr).text(), r.exited]);
+            console.log(JSON.stringify({caller:'Bun async', status, stdout, stderr}));
+          }
+          '@ | Set-Content "$out/bun.ts"
+          bun "$out/bun.ts"
+      - name: Reproduce original archive smoke without publishing
+        continue-on-error: true
         run: |
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
-            gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease --latest=false
-          else
-            gh release edit "$GITHUB_REF_NAME" --draft=false --latest
-          fi
-          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = false
-          if [[ "$GITHUB_REF_NAME" != *-* ]]; then
-            for attempt in {1..6}; do
-              latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-              [[ "$latest" == "$GITHUB_REF_NAME" ]] && break
-              sleep 5
-            done
-            test "$latest" = "$GITHUB_REF_NAME"
-          fi
-      - name: Verify the published Linux installer
-        shell: bash
+          $env:GITHUB_REF_NAME = 'v0.1.55'
+          bun scripts/smoke-release.ts
+      - name: Check npm smoke independently without publishing
+        continue-on-error: true
         run: |
-          ADAPTIVE_AGENT_INSTALL_DIR="$RUNNER_TEMP/install-check" \
-            ADAPTIVE_AGENT_VERSION="$GITHUB_REF_NAME" \
-            sh "$RUNNER_TEMP/staged-release/install.sh"
-          installed=$("$RUNNER_TEMP/install-check/adaptive-agent" --version --output json | jq -r .version)
-          test "$installed" = "${GITHUB_REF_NAME#v}"
-          gh release view "$GITHUB_REF_NAME" --json url,isDraft,tagName
+          $env:GITHUB_REF_NAME = 'v0.1.55'
+          bun scripts/smoke-release.ts --npm
