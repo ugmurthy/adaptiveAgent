@@ -35,6 +35,7 @@ async function checkRuntime(binary: string): Promise<void> {
   try {
     send('init', 'initialize', { protocolVersion: '1.10', clientInfo: { name: 'release-smoke' } });
     for await (const line of createInterface({ input: Readable.fromWeb(child.stdout as never) })) {
+      console.log('runtime-probe', line);
       const message = JSON.parse(line);
       if (message.error) throw new Error(`Runtime smoke failed: ${message.error.message}`);
       if (message.id === 'init') send('version', 'cli/execute', { argv: ['--version', '--output', 'json'], timeoutMs: 30_000 });
