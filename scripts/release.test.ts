@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { delimiter, dirname, resolve } from 'node:path';
 import { root, run } from './release-common.js';
 
 const fixtures: string[] = [];
@@ -175,6 +175,26 @@ function fixture(version = '2.7.9') {
 
 test('release runner invokes native npm and captures its output', () => {
   expect(run(['npm', '--version'], { capture: true })).toMatch(/^\d+\.\d+\.\d+/);
+});
+
+test.skipIf(process.platform !== 'win32')('release runner extracts drive-letter archives even when another tar leads PATH', () => {
+  const base = resolve(root, '.amp/in/orb-backup');
+  mkdirSync(base, { recursive: true });
+  const path = mkdtempSync(resolve(base, 'native-tar-test-'));
+  fixtures.push(path);
+  for (const directory of ['bin', 'input', 'output']) mkdirSync(resolve(path, directory));
+  writeFileSync(resolve(path, 'input/result.txt'), 'retained archive contents');
+  const archive = resolve(path, 'release archive.zip');
+  const nativeTar = resolve(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe');
+  run([nativeTar, '-a', '-cf', archive, '-C', resolve(path, 'input'), 'result.txt']);
+  // A PATH-selected executable would fail. The release runner must use Windows tar.
+  writeFileSync(resolve(path, 'bin/tar.exe'), 'not a Windows executable');
+  const env = { ...process.env };
+  const searchPath = env.PATH ?? env.Path ?? '';
+  for (const key of Object.keys(env)) if (key.toLowerCase() === 'path') delete env[key];
+  env.PATH = `${resolve(path, 'bin')}${delimiter}${searchPath}`;
+  run(['tar', '-xf', archive, '-C', resolve(path, 'output')], { env });
+  expect(readFileSync(resolve(path, 'output/result.txt'), 'utf8')).toBe('retained archive contents');
 });
 
 test('release import can see draft bundles without granting smoke jobs write access', () => {

@@ -95,7 +95,11 @@ function npmFailure(args: string[], exitCode: number, stdout: Uint8Array, stderr
 }
 
 export function run(args: string[], options: { cwd?: string; capture?: boolean; env?: NodeJS.ProcessEnv } = {}): string {
-  const command = process.platform === 'win32' && args[0] === 'npm' ? ['npm.cmd', ...args.slice(1)] : args;
+  let command = process.platform === 'win32' && args[0] === 'npm' ? ['npm.cmd', ...args.slice(1)] : args;
+  // Git Bash puts GNU tar first on PATH; it treats D:\ paths as remote hosts.
+  if (process.platform === 'win32' && args[0] === 'tar') {
+    command = [resolve(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe'), ...args.slice(1)];
+  }
   const result = Bun.spawnSync(command, {
     cwd: options.cwd ?? root,
     env: options.env ?? process.env,
