@@ -26,8 +26,8 @@ if (compile) {
   const outdir = resolve(args[1]!);
   mkdirSync(outdir, { recursive: true });
   for (const [entry, command] of [
-    ['packages/cli/src/adaptive-agent.ts', 'adaptive-agent'],
-    ['packages/trace-session/src/trace-session.ts', 'trace-session'],
+    ['packages/cli/src/compiled-main.ts', 'adaptive-agent'],
+    ['packages/trace-session/src/compiled-main.ts', 'trace-session'],
     ['packages/desktop-bridge/src/main.ts', 'agent-runtime'],
   ]) {
     const result = await Bun.build({

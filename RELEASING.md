@@ -184,6 +184,14 @@ and retained bundle intact; never rebuild or overwrite its partially published
 packages. Completing that same version would require a separately reviewed
 recovery workflow, not the normal resume command.
 
+`v0.1.55` imports successfully but its Windows CLI exits without running the
+command because Bun's compiled `import.meta.main` check is false. Do not promote
+that draft or bypass the Windows smoke failure. Releases containing the fix use
+explicit standalone CLI entrypoints, recognize Windows compiled paths when
+starting runtime CLI children, and invoke `npm.cmd` on Windows. Those source
+changes require a new version; never replace the retained `v0.1.55` bundle or
+rebuild its partially published packages.
+
 For protected `main`, prepare the version and lockfile in a reviewed PR, merge
 it, tag/push that exact commit through your
 authorized process, then run `release -- resume <tag> --push` on that commit.

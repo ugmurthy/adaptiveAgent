@@ -1,12 +1,30 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const compiledDirectories: string[] = [];
+afterEach(() => {
+  for (const directory of compiledDirectories.splice(0)) rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 
 describe('desktop bridge process', () => {
-  it('keeps CLI child output inside JSON-RPC notifications', async () => {
-    const entrypoint = resolve(import.meta.dirname, 'main.ts');
-    const child = spawn('bun', [entrypoint], { stdio: ['pipe', 'pipe', 'pipe'] });
+  it.each(['source', 'compiled'])('keeps CLI child output inside JSON-RPC notifications (%s)', async (mode) => {
+    const source = resolve(import.meta.dirname, 'main.ts');
+    let command = 'bun';
+    let args = [source];
+    if (mode === 'compiled') {
+      const scratch = resolve(import.meta.dirname, '../../../.amp/in/orb-backup');
+      mkdirSync(scratch, { recursive: true });
+      const directory = mkdtempSync(resolve(scratch, 'bridge-main-test-'));
+      compiledDirectories.push(directory);
+      command = resolve(directory, process.platform === 'win32' ? 'agent-runtime.exe' : 'agent-runtime');
+      const result = spawnSync('bun', ['build', source, '--compile', '--outfile', command], { encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(0);
+      args = [];
+    }
+    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'] });
     const stdout = collect(child.stdout);
     const stderr = collect(child.stderr);
 
@@ -21,7 +39,7 @@ describe('desktop bridge process', () => {
         jsonrpc: '2.0',
         id: 7,
         method: 'cli/execute',
-        params: { argv: ['--version'] },
+        params: { argv: ['--version', '--output', 'json'] },
       }),
       '',
     ].join('\n'));
@@ -51,6 +69,14 @@ describe('desktop bridge process', () => {
       id: 7,
       result: expect.objectContaining({ exitCode: 0 }),
     }));
+    const cliOutput = messages.filter((message) => message.method === 'cli/output')
+      .map((message) => message.params as { stream: string; line: string })
+      .filter((params) => params.stream === 'stdout')
+      .map((params) => params.line).join('\n');
+    expect(JSON.parse(cliOutput)).toMatchObject({
+      name: 'adaptive-agent',
+      version: expect.stringMatching(/^\d+\.\d+\.\d+/),
+    });
   }, 30_000);
 
   it('rejects protocol v1 consistently before and after initialization', async () => {

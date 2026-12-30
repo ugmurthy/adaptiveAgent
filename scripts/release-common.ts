@@ -32,7 +32,8 @@ export function releaseTag(): string {
 }
 
 export function run(args: string[], options: { cwd?: string; capture?: boolean; env?: NodeJS.ProcessEnv } = {}): string {
-  const result = Bun.spawnSync(args, {
+  const command = process.platform === 'win32' && args[0] === 'npm' ? ['npm.cmd', ...args.slice(1)] : args;
+  const result = Bun.spawnSync(command, {
     cwd: options.cwd ?? root,
     env: options.env ?? process.env,
     stdout: options.capture ? 'pipe' : 'inherit',
