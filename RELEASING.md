@@ -129,7 +129,22 @@ GitHub release without overwriting an existing bundle. Your Mac publishes only
 the macOS package under a temporary npm tag, then dispatches GitHub with the
 bundle's SHA-256. GitHub imports those exact bytes, runs the three remaining
 native smoke jobs, and publishes the other platforms and wrapper through OIDC.
-All five exact npm versions must exist before channel promotion.
+It submits all missing packages, platforms first and wrapper last, without
+waiting for public visibility between submissions. A publish error still stops
+the command immediately. After submissions, it checks pending versions together
+every 10 seconds for up to 10 minutes total, reporting each package as its public
+integrity matches the retained tarball, plus the remaining packages and wait time.
+The local macOS publish uses the same visibility wait for its one package.
+All five exact npm versions must exist with matching integrity before channel
+promotion. Public availability under `release-<version>` does not change `latest`
+or `preview`; the default npm page can still show the previous release.
+
+If the shared wait expires, the error lists the packages still pending and the
+verified count. No channel promotion occurs. Check npm stage/review status and
+public availability before retrying with the same retained artifacts. Do not
+rebuild or bump the version to bypass a visibility delay. Recovery skips public,
+byte-identical packages; acceptance alone does not make a package public or safe
+to republish.
 
 **Keep the command running until GitHub finishes.** GitHub promotes its four npm
 packages and publishes/verifies the GitHub release and Linux installer. The local

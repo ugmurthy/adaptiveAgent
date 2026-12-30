@@ -149,17 +149,11 @@ function requireMacosSmoke(manifest: ReleaseManifest): void {
   if (JSON.stringify(manifest.macosSmoke) !== JSON.stringify(macosEvidence(manifest))) throw new Error('Missing or stale local macOS archive/runtime/npm smoke evidence. Run the local release command on your Mac.');
 }
 
-async function verifyPublished(item: ReleaseManifest['packages'][number], wait: boolean): Promise<boolean> {
-  for (let attempt = 0; attempt < (wait ? 8 : 1); attempt++) {
-    const metadata = await registryMetadata(item.name, version);
-    if (metadata) {
-      if ((metadata.dist as { integrity?: string } | undefined)?.integrity !== item.integrity) throw new Error(`Published ${item.name}@${version} differs from the retained tarball. Never overwrite or rebuild this version; investigate before releasing a new version.`);
-      return true;
-    }
-    if (wait && attempt < 7) await Bun.sleep(5000);
-  }
-  if (wait) throw new Error(`${item.name}@${version} is not visible on npm yet. npm acceptance can precede public visibility or require stage approval. Check registry/stage status before retrying; keep the retained artifacts and do not rebuild.`);
-  return false;
+async function verifyPublished(item: ReleaseManifest['packages'][number]): Promise<boolean> {
+  const metadata = await registryMetadata(item.name, version);
+  if (!metadata) return false;
+  if ((metadata.dist as { integrity?: string } | undefined)?.integrity !== item.integrity) throw new Error(`Published ${item.name}@${version} differs from the retained tarball. Never overwrite or rebuild this version; investigate before releasing a new version.`);
+  return true;
 }
 
 async function publish(local = false, promote = false): Promise<void> {
@@ -167,7 +161,7 @@ async function publish(local = false, promote = false): Promise<void> {
   const manifest = validateBundle();
   requireMacosSmoke(manifest);
   // Check every existing version before making any write, including retries.
-  const existing = await Promise.all(manifest.packages.map((item) => verifyPublished(item, false)));
+  const existing = await Promise.all(manifest.packages.map((item) => verifyPublished(item)));
   if (!local && !existing[0]) throw new Error('The macOS package must already be published locally with matching integrity. CI never publishes it.');
   if (promote) {
     if (!existing.every(Boolean)) throw new Error('Every exact npm package must exist before macOS promotion.');
@@ -194,11 +188,29 @@ async function publish(local = false, promote = false): Promise<void> {
       const args = ['publish', resolve(bundleDir, item.filename), '--ignore-scripts', '--provenance=false', '--access', 'public', '--tag', `release-${version.replaceAll('.', '-')}`];
       if (local) localNpm(args);
       else run(['npm', ...args, '--registry', registry], { capture: true });
-      console.log(`npm accepted ${item.name}@${version}; checking public visibility and matching integrity before continuing.`);
+      console.log(`npm accepted ${item.name}@${version}; public visibility and integrity will be checked after all submissions.`);
     } else {
       console.log(`Reusing published ${item.name}@${version}; retained integrity matches. No publish needed.`);
     }
-    await verifyPublished(item, true);
+  }
+  if (!promote) {
+    const packages = local ? manifest.packages.slice(0, 1) : manifest.packages;
+    let pending = packages;
+    // Registry propagation overlaps across packages; use one shared ten-minute wait.
+    const deadline = Date.now() + 10 * 60_000;
+    while (pending.length) {
+      const visible = await Promise.all(pending.map((item) => verifyPublished(item)));
+      pending = pending.filter((item, index) => {
+        if (visible[index]) console.log(`${item.name}@${version}: public, matching retained integrity.`);
+        return !visible[index];
+      });
+      if (!pending.length) break;
+      const remaining = deadline - Date.now();
+      const status = `Verified ${packages.length - pending.length}/${packages.length} packages. Still pending: ${pending.map((item) => `${item.name}@${version}`).join(', ')}.`;
+      if (remaining <= 0) throw new Error(`Public npm verification timed out after 10 minutes. ${status} No channel promotion performed. npm acceptance can precede public visibility or require stage approval. Check registry/stage status before retrying; keep the retained artifacts and do not rebuild.`);
+      console.log(`${status} Checking again in ${Math.ceil(Math.min(10_000, remaining) / 1000)}s; ${Math.ceil(remaining / 1000)}s remaining.`);
+      await Bun.sleep(Math.min(10_000, remaining));
+    }
   }
   if (local && !promote) { console.log(`macOS npm package verified at ${version}; latest/preview remains unchanged until GitHub completes the other platforms.`); return; }
   // Nothing reaches latest/preview until every exact platform version is visible.
@@ -231,7 +243,7 @@ try {
       const manifest = validateBundle();
       requireMacosSmoke(manifest);
       for (const [index, item] of manifest.packages.entries()) {
-        const published = await verifyPublished(item, false);
+        const published = await verifyPublished(item);
         console.log(`${item.name}@${version}: ${published ? 'public, matching retained integrity' : 'not publicly visible'}.`);
         if (index === 0 && !published) throw new Error('Recovery requires the original macOS package to be publicly visible with matching integrity. Check npm stage/review status; recovery never republishes it.');
       }

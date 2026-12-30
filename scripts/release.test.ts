@@ -46,6 +46,15 @@ function fixture(version = '2.7.9') {
     const path = ${JSON.stringify(statePath)};
     const load = () => JSON.parse(readFileSync(path, 'utf8'));
     const save = (value) => writeFileSync(path, JSON.stringify(value));
+    const now = Date.now;
+    Date.now = () => load().visibilityDelays ? load().elapsed ?? 0 : now();
+    const sleep = Bun.sleep;
+    Bun.sleep = async (ms) => {
+      const state = load();
+      if (!state.visibilityDelays) return sleep(ms);
+      state.elapsed = (state.elapsed ?? 0) + ms;
+      save(state);
+    };
     const original = Bun.spawnSync;
     const result = (value = '', code = 0) => ({ exitCode: code, stdout: Buffer.from(value), stderr: Buffer.alloc(0), success: code === 0 });
     Bun.spawnSync = (argv, options) => {
@@ -133,7 +142,13 @@ function fixture(version = '2.7.9') {
           if (state.failPublish === item.name) return result('', 1);
           return result();
         }
-        if (args[1] === 'dist-tag') { state.tags[args[3].slice(0, args[3].lastIndexOf('@'))] = args[4]; save(state); return result(); }
+        if (args[1] === 'dist-tag') {
+          const bundle = JSON.parse(readFileSync(${JSON.stringify(resolve(path, 'dist/npm-tarballs/release-manifest.json'))}, 'utf8'));
+          if (bundle.packages.some(item => !state.published[item.name] || (state.elapsed ?? 0) < (state.visibilityDelays?.[item.name] ?? 0))) {
+            throw Error('Cannot promote before every package is public');
+          }
+          state.tags[args[3].slice(0, args[3].lastIndexOf('@'))] = args[4]; save(state); return result();
+        }
         if (args[1] !== 'pack') throw Error('Unexpected npm operation');
       }
       return original(argv, options);
@@ -143,7 +158,8 @@ function fixture(version = '2.7.9') {
       if (state.registryError) return new Response('', {status: 503});
       const parts = new URL(url).pathname.slice(1).split('/');
       const name = decodeURIComponent(parts[0]);
-      if (parts[1]) return state.published[name] ? Response.json({ dist: {integrity: state.published[name]} }) : new Response('', {status: 404});
+      if (parts[1]) return state.published[name] && (state.elapsed ?? 0) >= (state.visibilityDelays?.[name] ?? 0)
+        ? Response.json({ dist: {integrity: state.published[name]} }) : new Response('', {status: 404});
       return Response.json({versions: {[state.known[name]]: {}}, 'dist-tags': { [state.tags[name] || 'latest']: state.latestOverride || ${JSON.stringify(version)} }});
     };
   `);
@@ -297,6 +313,45 @@ test.each(['2.7.9', '2.8.0-preview.10'])('publishing %s resumes identical tarbal
   expect(f.state().calls).toEqual([]);
 }, 30_000);
 
+test.each([120_000, 600_000])('publishing submits all missing packages before a shared visibility wait, including visibility at %sms', (delay) => {
+  const f = fixture(); f.packages();
+  expect(f.execute('publish-npm-packages.ts', ['--prepare']).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts', ['--macos-smoke'], f.local).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts', ['--publish-macos'], f.local).code).toBe(0);
+  const state = f.state(); state.calls = [];
+  state.visibilityDelays = { [f.names[1]!]: 60_000, [f.names[2]!]: 20_000, [f.names[3]!]: delay, [f.names[4]!]: 10_000 };
+  f.save(state);
+  const result = f.execute('publish-npm-packages.ts');
+  expect(result).toMatchObject({ code: 0 });
+  expect(f.state().calls.filter((args: string[]) => args[0] === 'publish')).toHaveLength(4);
+  expect(Object.keys(f.state().tags).sort()).toEqual(f.names.slice(1).sort());
+  expect(result.output.indexOf(`npm accepted ${f.names[4]}@2.7.9`)).toBeLessThan(result.output.indexOf(`${f.names[1]}@2.7.9: public, matching retained integrity`));
+  for (const name of f.names) expect(result.output).toContain(`${name}@2.7.9: public, matching retained integrity`);
+  expect(f.state().elapsed).toBe(delay);
+}, 30_000);
+
+test('a shared visibility timeout reports verified and pending packages without promotion and resumes without republishing accepted bytes', () => {
+  const f = fixture(); f.packages();
+  expect(f.execute('publish-npm-packages.ts', ['--prepare']).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts', ['--macos-smoke'], f.local).code).toBe(0);
+  expect(f.execute('publish-npm-packages.ts', ['--publish-macos'], f.local).code).toBe(0);
+  const state = f.state(); state.calls = [];
+  state.visibilityDelays = { [f.names[1]!]: 600_001, [f.names[3]!]: 610_000, [f.names[4]!]: 30_000 };
+  f.save(state);
+  const result = f.execute('publish-npm-packages.ts');
+  expect(result.code).toBe(1);
+  expect(f.state().elapsed).toBe(600_000);
+  expect(f.state().calls.filter((args: string[]) => args[0] === 'publish')).toHaveLength(4);
+  expect(f.state().tags).toEqual({});
+  expect(result.output).toContain(`${f.names[4]}@2.7.9: public, matching retained integrity`);
+  expect(result.output).toContain(`Still pending: ${f.names[1]}@2.7.9, ${f.names[3]}@2.7.9`);
+  expect(result.output).toContain('do not rebuild');
+  const resumed = f.state(); resumed.elapsed = 610_000; resumed.calls = []; f.save(resumed);
+  expect(f.execute('publish-npm-packages.ts').code).toBe(0);
+  expect(f.state().calls.filter((args: string[]) => args[0] === 'publish')).toEqual([]);
+  expect(Object.keys(f.state().tags).sort()).toEqual(f.names.slice(1).sort());
+}, 30_000);
+
 test('local publishing requires a token and successful macOS smoke; CI cannot fill in a missing macOS package', () => {
   const f = fixture(); f.packages();
   expect(f.execute('publish-npm-packages.ts', ['--check-local'], f.local).code).toBe(0);
@@ -310,6 +365,11 @@ test('local publishing requires a token and successful macOS smoke; CI cannot fi
   expect(f.execute('publish-npm-packages.ts', ['--macos-smoke'], f.local).code).toBe(0);
   expect(f.execute('publish-npm-packages.ts').output).toContain('macOS package must already be published locally');
   expect(f.state().published).toEqual({});
+  const delayed = f.state(); delayed.visibilityDelays = { [f.names[0]!]: 60_000 }; f.save(delayed);
+  const published = f.execute('publish-npm-packages.ts', ['--publish-macos'], f.local);
+  expect(published).toMatchObject({ code: 0, output: expect.stringContaining(`${f.names[0]}@2.7.9: public, matching retained integrity`) });
+  expect(Object.keys(f.state().published)).toEqual([f.names[0]!]);
+  expect(f.state().tags).toEqual({});
   expect(f.state().credentialLeak).toBeUndefined();
 }, 30_000);
 
