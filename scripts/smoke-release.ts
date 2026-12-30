@@ -16,8 +16,14 @@ for (const key of ['ADAPTIVE_AGENT_VERSION', 'ADAPTIVE_AGENT_COMMIT', 'ADAPTIVE_
 mkdirSync(env.ADAPTIVE_AGENT_HOME!, { recursive: true });
 
 function checkVersion(command: string[]): void {
-  const info = JSON.parse(run([...command, '--version', '--output', 'json'], { capture: true, env }));
+  const output = run([...command, '--version', '--output', 'json'], { capture: true, env });
+  if (!output) throw new Error(`${command.join(' ')} returned no version output.`);
+  const info = JSON.parse(output);
   if (info.version !== version) throw new Error(`Expected CLI ${version}, found ${info.version}.`);
+}
+
+function checkHelp(command: string[]): void {
+  if (!run([...command, '--help'], { capture: true, env })) throw new Error(`${command.join(' ')} returned no help output.`);
 }
 
 async function checkRuntime(binary: string): Promise<void> {
@@ -57,14 +63,14 @@ try {
     run(['npm', 'install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: temp, env });
     const wrapper = resolve(temp, 'node_modules/@adaptive-agent/cli/bin');
     checkVersion(['node', resolve(wrapper, 'adaptive-agent.js')]);
-    for (const command of ['adaptive-agent', 'trace-session']) run(['node', resolve(wrapper, `${command}.js`), '--help'], { capture: true, env });
+    for (const command of ['adaptive-agent', 'trace-session']) checkHelp(['node', resolve(wrapper, `${command}.js`)]);
   } else if (process.argv.length === 2) {
     const release = resolve(process.env.ADAPTIVE_AGENT_RELEASE_DIR ?? resolve(root, 'dist/release'));
     const extension = process.platform === 'win32' ? 'zip' : 'tar.gz';
     const exe = process.platform === 'win32' ? '.exe' : '';
     run(['tar', '-xf', resolve(release, `adaptive-agent-${tag}-${target}.${extension}`), '-C', temp]);
     checkVersion([resolve(temp, `adaptive-agent${exe}`)]);
-    for (const command of ['adaptive-agent', 'trace-session']) run([resolve(temp, command + exe), '--help'], { capture: true, env });
+    for (const command of ['adaptive-agent', 'trace-session']) checkHelp([resolve(temp, command + exe)]);
     await checkRuntime(resolve(temp, `agent-runtime${exe}`));
     rmSync(resolve(temp, `agent-runtime${exe}`));
     run(['tar', '-xf', resolve(release, `adaptive-agent-runtime-${tag}-${target}.${extension}`), '-C', temp]);

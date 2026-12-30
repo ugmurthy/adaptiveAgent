@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { root } from './release-common.js';
+import { root, run } from './release-common.js';
 
 const fixtures: string[] = [];
 afterEach(() => { for (const path of fixtures.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -159,6 +159,10 @@ function fixture(version = '2.7.9') {
   const local = { GITHUB_ACTIONS: '', RELEASE_TEST_MAC: 'true', NODE_AUTH_TOKEN: 'fixture-local-token' };
   return { path, write, execute, packages, names, save, local, state: () => JSON.parse(readFileSync(statePath, 'utf8')), git };
 }
+
+test('release runner invokes native npm and captures its output', () => {
+  expect(run(['npm', '--version'], { capture: true })).toMatch(/^\d+\.\d+\.\d+/);
+});
 
 test('release import can see draft bundles without granting smoke jobs write access', () => {
   const workflow = Bun.YAML.parse(readFileSync(resolve(root, '.github/workflows/release.yml'), 'utf8')) as {

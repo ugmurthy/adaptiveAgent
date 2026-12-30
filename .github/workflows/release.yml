@@ -107,3 +107,58 @@ jobs:
         run: |
           $env:GITHUB_REF_NAME = 'v0.1.55'
           bun scripts/smoke-release.ts --npm
+
+  build-fixed-validation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+      - run: bun install --frozen-lockfile
+      - name: Build disposable validation archives and npm tarballs
+        run: |
+          export GITHUB_REF_NAME=v0.1.55
+          sh scripts/build-release-assets.sh
+          sh scripts/build-npm-packages.sh
+          bun scripts/publish-npm-packages.ts --prepare
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fixed-validation-only
+          path: |
+            dist/release
+            dist/npm-tarballs
+          retention-days: 7
+
+  fixed-native-smoke:
+    needs: build-fixed-validation
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: fixed-validation-only
+          path: dist
+      - name: Native npm command regression
+        run: bun test scripts/release.test.ts -t 'release runner invokes native npm'
+      - name: Archive and runtime smoke without publishing
+        shell: bash
+        run: GITHUB_REF_NAME=v0.1.55 bun scripts/smoke-release.ts
+      - name: npm smoke without publishing
+        shell: bash
+        run: GITHUB_REF_NAME=v0.1.55 bun scripts/smoke-release.ts --npm
