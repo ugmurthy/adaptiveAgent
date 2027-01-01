@@ -19,7 +19,7 @@
     "build": "bun build ./src/index.ts ./src/trace-session.ts ./src/trace-sidecar.ts --outdir dist --target bun",
     "trace-session": "bun run ./src/trace-session.ts",
     "trace-sidecar": "bun run ./src/trace-sidecar.ts",
-    "test": "bunx vitest run && bun test ./src/sqlite-reader.bun.ts",
+    "test": "bunx vitest run && bun test ./src/sqlite-reader.bun.ts ./src/memory-evidence.bun.ts",
     "compile": "bun build src/trace-sidecar.ts --compile --outfile dist/trace-session-sidecar",
     "typecheck": "bunx tsc --noEmit"
   },

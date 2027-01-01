@@ -717,6 +717,34 @@ adaptive-agent recover <runId> --dry-run
 adaptive-agent recover <runId>
 ```
 
+### Inspect similar-run memory without executing tasks
+
+`memory status` reports coverage in the durable SQLite/Postgres source selected
+by settings. `memory search "keywords" --agent researcher` searches intent within
+the current workspace, agent identity, and exact fingerprint. `memory show
+<card-key> --output json` exposes bounded evidence, outcomes, errors, and warnings.
+These commands never start a runtime, migrate a database, load tool handlers,
+call models, open attachments, or inject context. Source access uses filesystem
+permissions or the configured database role.
+
+Only persisted 64-hex fingerprints qualify. Broaden explicitly with
+`--all-fingerprints`, `--all-agents` (requires `--all-fingerprints`), and
+`--all-workspaces` (includes unknown workspaces). `--kind orchestration` inspects
+enclosing executions through their contributor fingerprint maps. Internal,
+child, stage, continuation, interrupted, and unfingerprinted runs do not become
+standalone search hits. Search indexes intent only, never tool output or whole
+transcripts. All cards remain inspection-only; matching fingerprints and observed
+process exits do not prove input equality or correctness. Orchestration
+observations cover its final run; other contributors have explicit links.
+
+Each invocation builds an in-memory index without a cache. `show` needs no
+historical profile; `--revision <source-revision>` reports a changed source.
+`status` can report source coverage even if selected-agent resolution fails.
+Use `--limit 1..100` with search and `--output pretty|json|jsonl` for any command.
+The reader rejects more than 50,000 total records or 32 MiB serialized evidence,
+rather than returning a partial index. Excerpts escape terminal controls and
+redact common secret/hidden-reasoning fields; review them before sharing.
+
 ### Recover a session from an SDK or desktop host
 
 Programmatic hosts can recover ordinary runs, swarms, and saved catalog

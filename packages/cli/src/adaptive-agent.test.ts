@@ -192,7 +192,7 @@ describe('adaptive-agent spec loading', () => {
 describe('adaptive-agent cli parsing', () => {
   it('derives parser commands and subcommands from canonical CLI metadata', () => {
     expect(ADAPTIVE_AGENT_CLI_COMMANDS).toEqual([
-      'run', 'chat', 'spec', 'swarm-run', 'ambient', 'retry', 'inspect', 'resume', 'recover', 'continue',
+      'run', 'chat', 'spec', 'swarm-run', 'ambient', 'retry', 'inspect', 'memory', 'resume', 'recover', 'continue',
       'interrupt', 'replay', 'eval', 'config', 'agents', 'catalog', 'init', 'doctor', 'update', 'uninstall',
       'agent-create', 'context', 'skill', 'version',
     ]);
@@ -201,6 +201,7 @@ describe('adaptive-agent cli parsing', () => {
       ambient: ['start'],
       eval: ['cases', 'gaia'],
       context: ['create', 'list', 'show', 'delete'],
+      memory: ['status', 'search', 'show'],
       skill: ['prepare'],
     });
 

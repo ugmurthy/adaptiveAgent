@@ -63,6 +63,7 @@
       "dependencies": {
         "@adaptive-agent/agent-sdk": "workspace:*",
         "@adaptive-agent/core": "workspace:*",
+        "@adaptive-agent/trace-session": "workspace:*",
         "chalk": "^5.5.0",
         "marked": "^15.0.12",
         "marked-terminal": "^7.3.0",

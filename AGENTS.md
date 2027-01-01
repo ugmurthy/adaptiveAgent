@@ -64,7 +64,7 @@ These rules protect the package boundary established by `CORE-SESSION-SWARM-SPEC
 | --- | --- | --- |
 | core | Durable execution, prepared orchestration, validation, runtime stores and recovery | None |
 | agent-sdk | Profiles/settings, assembly, discovery, selection/routing policy and plan preparation | core, gateway-client |
-| cli | Terminal workflows, evaluation, installation and executable distribution | agent-sdk, core |
+| cli | Terminal workflows, evaluation, installation and executable distribution | agent-sdk, core, trace-session headless root for read-only memory |
 | desktop-bridge | Versioned RPC host, runtime lifecycle/events and explicit CLI child integration | agent-sdk, core, gateway-client, cli |
 | desktop-app | Native windows/processes, attachments, workbench records and product presentation | Agent and trace sidecar protocols, not TS runtime packages |
 | gateway-protocol | Transport-neutral wire contracts and validation | None |
@@ -82,7 +82,8 @@ These rules protect the package boundary established by `CORE-SESSION-SWARM-SPEC
 - Use package names and explicit `package.json` exports across workspaces, including in tests, scripts and examples. Do not reach into another package's `src`, `dist`, or internal files through relative paths or aliases.
 - Core exports its runtime API at `@adaptive-agent/core` and its narrow contracts at `@adaptive-agent/core/types`. Gateway-client consumes only the latter.
 - SDK has no `/cli` compatibility re-export. Use `@adaptive-agent/cli`, `/agent-create`, or `/commands` for the relevant CLI surface.
-- Trace-session's root is headless; `/cli` and `/sidecar` are explicit host entrypoints. Workbench imports only the root; trace-session imports only SDK `/runtime-settings`.
+- Trace-session's root is headless; `/cli` and `/sidecar` are explicit host entrypoints. Workbench and CLI memory inspection import only the root; trace-session imports only SDK `/runtime-settings`.
+- SDK owns memory-card extraction and discovery policy through `/memory`; hosts supply read-only evidence. SDK must not import trace-session. CLI memory inspection must not initialize a runtime, resolve tool handlers, or call providers.
 - Production imports must be declared in `dependencies`, `peerDependencies`, or `optionalDependencies`, not just `devDependencies`. Only SDK, CLI and desktop-bridge tests may depend on the capability-gateway host.
 - Do not import test modules from production code. Keep test-only host dependencies out of helper modules used by production.
 - Build/release scripts may name executable source files as build inputs; that does not authorize cross-package implementation imports.

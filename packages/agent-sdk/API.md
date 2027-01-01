@@ -74,6 +74,31 @@ See [configuration types](src/config-types.ts) for exact field types. Discovery
 descriptors omit credentials and system instructions; resolved configuration
 does not, so do not publish it as a safe catalog summary.
 
+## Read-only memory policy
+
+The `@adaptive-agent/agent-sdk/memory` entrypoint exports `buildMemoryIndex`,
+`searchMemory`, `memoryCardInScope`, `memoryCardKey`, and their evidence/card/scope
+types. These functions do not open databases, resolve profiles, load tools, or
+call models. Hosts supply read-only `MemoryEvidence` and authorize source access;
+the CLI adapts trace-session's headless projections to this structural contract.
+SDK does not depend on trace-session.
+
+`buildMemoryIndex(evidence, sourceId, extractedAt?)` extracts version-1 cards with
+evidence locators and coverage/exclusion counts. The source ID namespaces subject
+IDs; it is not an authorization token. Invalid/missing fingerprints, internal
+runs, children/stages/continuations, and unclosed runs cannot be standalone hits.
+Orchestration cards require fingerprinted materialized contributors and resolved
+dependency/final-result references. Evidence revisions cover content and graph
+membership, not just run timestamps.
+
+`searchMemory(index, query, scope, limit?)` filters before ranking intent keyword
+matches. `scope` supplies workspace, agent ID, current fingerprint, optional
+explicit broadening flags, and subject kind. Results explain matched terms and
+fields; scores do not claim applicability or correctness. Cards are bounded,
+redacted projections, not runnable configurations, whole transcripts, or reusable
+execution policy. All remain inspection-only. No execution or `ContextRef`
+integration is included.
+
 ## Running, recovering, and observing
 
 These are methods on `sdk`.

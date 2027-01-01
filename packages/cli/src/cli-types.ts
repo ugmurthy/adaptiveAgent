@@ -98,6 +98,11 @@ export interface ManualTestCliOptions {
   output: 'pretty' | 'json' | 'jsonl';
   help: boolean;
   helpTopic?: ManualTestCliOptions['command'];
+  memoryAllFingerprints?: boolean;
+  memoryAllAgents?: boolean;
+  memoryAllWorkspaces?: boolean;
+  memoryKind?: 'run' | 'orchestration';
+  memoryRevision?: string;
 }
 
 export interface ManualChatSpec {

@@ -20,6 +20,9 @@ see [Building and releasing the CLI](RELEASING.md).
 - **Historical configuration evidence:** inspect persisted session model,
   profile, and snapshot settings with `trace-session settings session`,
   without confusing current profile files with historical configuration.
+- **Read-only memory cards:** discover similar past tasks with `memory status`,
+  `memory search`, and `memory show`, scoped to recorded agent fingerprints.
+  Inspection does not execute tasks or inject history into new runs.
 - **Lower-memory model streaming:** built-in adapters no longer retain raw
   stream chunks; generation and output repair share runtime execution policy.
 
@@ -717,6 +720,68 @@ adaptive-agent inspect <runId>
 adaptive-agent recover <runId> --dry-run
 adaptive-agent recover <runId>
 ```
+
+### Inspect similar-run memory without executing tasks
+
+`memory` reads the durable SQLite/Postgres source selected by `agent.settings.json`.
+It never creates or migrates that source, loads tool handlers, calls models, opens
+attachments, or injects history into a new run. Access follows filesystem
+permissions or the configured database role; this local CLI is not a multi-tenant
+authorization service.
+
+```bash
+adaptive-agent memory status
+adaptive-agent memory search "timeout report" --agent researcher --limit 5
+adaptive-agent memory show <card-key> --output json
+```
+
+Only persisted 64-hex agent fingerprints qualify. Search defaults to the current
+workspace, selected agent, and exact current fingerprint. Explicitly broaden with
+`--all-fingerprints`; add `--all-agents` to cross agent identities, or
+`--all-workspaces` to include other/unknown historical workspaces. Use
+`--kind orchestration` for enclosing executions with contributor fingerprint maps,
+not a single-agent fingerprint claim. Internal, child, stage, and continuation
+runs supply support rather than independent hits; in-flight/interrupted runs and
+unfingerprinted content are excluded.
+
+Search indexes bounded original/effective/prepared intent, never results or whole
+transcripts. Cards retain evidence locators, native outcomes, observed errors,
+process exit codes, and input/context warnings. An exit code is not a verified
+task outcome, and a matching fingerprint does not establish equivalent inputs,
+permissions, or correctness. All cards remain inspection-only. Orchestration
+observations currently cover its final run; contributor links identify the other
+stages, and unknown descendant coverage remains visible.
+
+The index is rebuilt in memory on each invocation, with no persistent cache or
+runtime schema changes. `status` separates source coverage from selected-scope
+coverage and still reports source coverage if the current profile is unavailable.
+`show` works without historical profiles and refreshes source evidence; pass
+`--revision <source-revision>` to detect changes since an earlier search. A zero-hit
+search succeeds; unavailable sources/cards and invalid scope fail explicitly.
+Reader safety limits are 50,000 total records and 32 MiB of serialized evidence;
+exceeding either returns an error, never a silently partial index. Redaction is
+conservative and best-effort; review excerpts before sharing. Add `--settings`,
+`--cwd`, or `--output json|jsonl` as needed.
+
+#### Test memory inspection
+
+From the repository root, build the gateway prerequisites on a fresh checkout,
+then exercise the command against disposable SQLite history without provider
+credentials or an existing runtime database:
+
+```bash
+bun run --cwd packages/gateway-protocol build
+bun run --cwd packages/gateway-client build
+bun run --cwd packages/capability-gateway build
+bun test ./packages/cli/src/memory-command.bun.ts
+```
+
+For SDK/reader regression tests, opt-in local Postgres tests, and a manual
+`status` / `search` / `show` walkthrough against your own history, see
+[Testing read-only memory inspection](MEMORY_TESTING.md). The guide includes
+expected outputs, scope broadening, revision checks, and read-only safety checks.
+Use `bun run cli memory ...` to test this checkout; a globally installed release
+may not include the feature yet.
 
 ### Recover a session from an SDK or desktop host
 

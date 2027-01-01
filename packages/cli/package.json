@@ -18,12 +18,13 @@
     "build": "bun run ../../scripts/build-cli.ts",
     "adaptive-agent": "bun run ./dist/adaptive-agent.js",
     "link:global": "bun run ./scripts/link-global.ts",
-    "test": "bunx vitest run",
+    "test": "bunx vitest run && bun test ./src/memory-command.bun.ts",
     "typecheck": "bunx tsc --noEmit"
   },
   "dependencies": {
     "@adaptive-agent/agent-sdk": "workspace:*",
     "@adaptive-agent/core": "workspace:*",
+    "@adaptive-agent/trace-session": "workspace:*",
     "chalk": "^5.5.0",
     "marked": "^15.0.12",
     "marked-terminal": "^7.3.0",

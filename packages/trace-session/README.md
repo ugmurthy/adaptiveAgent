@@ -43,6 +43,28 @@ which provide canonical labels, filtering, and session-group cursor pagination.
 CLI/sidecar listing behavior is unchanged. Recent navigation is Postgres-only;
 the general reader/service API continues to support both Postgres and SQLite.
 
+## Read-only memory evidence
+
+`readMemoryEvidence(target)` is a headless SQLite/Postgres projection for hosts
+such as CLI memory inspection. It returns canonical records and a deterministic
+content/membership revision for runs, snapshots, tools, events, orchestration
+executions/stages, and continuation links. Only valid fingerprint-bearing runs
+supply content; other runs retain graph/classification identity only. This raw
+evidence is sensitive: pass it to an allowlisted card extractor, not directly to
+terminal output or an external model.
+
+SQLite opens an existing database read-only with `query_only` and a consistent
+transaction. Postgres reads through one checked-out connection in a
+repeatable-read, read-only transaction. Neither path initializes a runtime,
+migrates tables, invokes providers, or opens referenced files. Missing sources,
+unsupported schemas, and aggregate limits above 50,000 records or 32 MiB fail
+explicitly. Optional orchestration tables must both exist or both be absent.
+SQL NULL results remain missing; recorded JSON null results remain recorded.
+
+SDK owns card/discovery policy and accepts supplied evidence; it does not import
+trace-session. CLI uses only this package's headless root. Runtime SQL remains
+here, with no new core execution behavior or runtime schema changes.
+
 ## Historical settings and agent profiles
 
 ```bash

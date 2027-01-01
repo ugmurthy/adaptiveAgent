@@ -7,7 +7,7 @@ import ts from 'typescript';
 const dependencies: Record<string, readonly string[]> = {
   core: [],
   'agent-sdk': ['core', 'gateway-client'],
-  cli: ['agent-sdk', 'core'],
+  cli: ['agent-sdk', 'core', 'trace-session'],
   'desktop-bridge': ['agent-sdk', 'core', 'gateway-client', 'cli'],
   'desktop-app': [],
   'gateway-protocol': [],
@@ -112,6 +112,9 @@ export function checkBoundaries(root: string): string[] {
         }
         if (owner === 'trace-workbench' && target === 'trace-session' && entry !== '.') {
           report(node, source, 'workbench must use the headless trace entrypoint');
+        }
+        if (owner === 'cli' && target === 'trace-session' && entry !== '.') {
+          report(node, source, 'CLI must use the headless trace entrypoint');
         }
         if (owner === 'gateway-client' && target === 'core' && entry !== './types') {
           report(node, source, 'gateway-client may consume only core/types');

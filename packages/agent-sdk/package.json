@@ -8,10 +8,11 @@
   "exports": {
     ".": "./src/index.ts",
     "./agent-create": "./src/agent-create.ts",
+    "./memory": "./src/memory.ts",
     "./runtime-settings": "./src/runtime-settings.ts"
   },
   "scripts": {
-    "build": "bun build ./src/index.ts ./src/agent-create.ts ./src/runtime-settings.ts --outdir dist --target bun",
+    "build": "bun build ./src/index.ts ./src/agent-create.ts ./src/memory.ts ./src/runtime-settings.ts --outdir dist --target bun",
     "test": "bunx vitest run && bun test ./src/sqlite-runtime.bun.ts",
     "typecheck": "bunx tsc --noEmit"
   },
