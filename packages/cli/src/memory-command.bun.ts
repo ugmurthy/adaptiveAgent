@@ -118,3 +118,21 @@ test('missing durable sources are not created; unsupported scope and execution f
   const help = await invoke(cwd, ['--help'], 'pretty');
   expect(help.output).toContain('No cache, database migrations');
 });
+
+test('memory cannot be redirected into spec execution in either flag order', async () => {
+  const { cwd, path } = await fixture();
+  await unlink(path);
+  const network = spyOn(globalThis, 'fetch').mockImplementation(Object.assign(async () => { throw new Error('unexpected network call'); }, { preconnect: globalThis.fetch.preconnect }));
+  const log = spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    for (const args of [['memory', 'status', '--spec', 'execute.json'], ['--spec', 'execute.json', 'memory', 'status']]) {
+      expect(() => parseCliArgs(args)).toThrow('Unsupported memory option: --spec');
+      await expect(main([...args, '--cwd', cwd])).rejects.toThrow('Unsupported memory option: --spec');
+      expect(await main([...args, '--cwd', cwd, '--help'])).toBe(0);
+    }
+    expect(parseCliArgs(['--spec', 'execute.json']).command).toBe('spec');
+    expect(parseCliArgs(['spec', 'execute.json']).specPath).toBe('execute.json');
+    expect(network).not.toHaveBeenCalled();
+    expect(await Bun.file(path).exists()).toBe(false);
+  } finally { network.mockRestore(); log.mockRestore(); }
+});

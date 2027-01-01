@@ -97,7 +97,7 @@ export interface MemoryIndex {
   };
 }
 
-export const MEMORY_EXTRACTOR_VERSION = 'memory-card-v1.1';
+export const MEMORY_EXTRACTOR_VERSION = 'memory-card-v1.2';
 const FINGERPRINT = /^[a-f\d]{64}$/i;
 const CLOSED = new Set(['succeeded', 'failed', 'cancelled']);
 const SENSITIVE_KEY = /password|secret|token|credential|api.?key|authorization|cookie|instructions|reasoning|chain.?of.?thought|transcript|^messages$|^policy$|^permissions$|file.?access|approvals/i;
@@ -165,12 +165,16 @@ export function buildMemoryIndex(evidence: MemoryEvidence, sourceId: string, ext
     const users = messages.flatMap((message, index) => object(message).role === 'user' ? [{ index, message: object(message) }] : []);
     const lastUser = users.at(-1);
     const content = lastUser?.message.content;
-    const requestText = typeof content === 'string' ? content : array(content).filter(part => object(part).type === 'text').map(part => object(part).text).filter(value => typeof value === 'string').join('\n');
-    let envelopeGoal: unknown;
-    try { envelopeGoal = object(JSON.parse(requestText)).goal; } catch { /* Plain chat content is not an envelope. */ }
+    const textParts = typeof content === 'string' ? [content] : array(content).filter(part => object(part).type === 'text').map(part => object(part).text).filter((value): value is string => typeof value === 'string');
+    let requestText = textParts.join('\n');
+    try {
+      // Runtime requests put the envelope first, ahead of attachments or file-read fallbacks.
+      const goal = object(JSON.parse(textParts[0] ?? '')).goal;
+      if (typeof goal === 'string') requestText = goal;
+    } catch { /* Plain multipart chat keeps all of its user text. */ }
     const original = excerpt(row, 'metadata.taskPreparation.originalObjective', prep.originalObjective)
       ?? excerpt(row, 'input.originalObjective', object(r.input).originalObjective)
-      ?? (first && lastUser ? excerpt(first, `state.messages[${lastUser.index}].content`, text(envelopeGoal) ?? requestText, 'snapshots') : null);
+      ?? (first && lastUser ? excerpt(first, `state.messages[${lastUser.index}].content`, requestText, 'snapshots') : null);
     const fileAccess = object(object(r.executionContext).fileAccess);
     const contextSources = array(object(metadata.contextRefs).source);
     const resolvedSources = array(object(context.__adaptiveAgent).resolvedContextRefs);
@@ -244,7 +248,7 @@ export function buildMemoryIndex(evidence: MemoryEvidence, sourceId: string, ext
       context: { dependency: contextSources.length || resolvedSources.length ? 'required' : 'unknown', evidence: [...(contextSources.length ? [ref('runs', row, 'metadata.contextRefs.source')] : []), ...(resolvedSources.length ? [ref('runs', row, 'context.__adaptiveAgent.resolvedContextRefs')] : []), ...(first ? [ref('snapshots', first, 'state.messages')] : [])], priorUserTurns: first ? Math.max(0, users.length - 1) : null },
       outcome: { status: fact(row, 'status', r.status)!, createdAt: fact(row, 'createdAt', normalizedTime(r.createdAt)), completedAt: fact(row, 'completedAt', normalizedTime(r.completedAt)), result: { presence: present ? 'recorded' : 'missing', ...result, evidence: ref('runs', row, 'result') } },
       observations: { errors, checks },
-      scope: { workspace: fact(row, 'executionContext.fileAccess.workspaceRoot', fileAccess.workspaceRoot), sessionId: fact(row, r.sessionId ? 'sessionId' : 'context.sessionId', r.sessionId ?? context.sessionId), modelProvider: fact(row, 'modelProvider', r.modelProvider), modelName: fact(row, 'modelName', r.modelName), modelParameters: parameters ? { value: parameters.preview, truncated: parameters.truncated, redacted: parameters.redacted, evidence: ref('runs', row, 'modelParameters') } : null, inferenceMode: fact(row, 'metadata.inferenceMode', metadata.inferenceMode) },
+      scope: { workspace: fact(row, 'executionContext.fileAccess.workspaceRoot', fileAccess.workspaceRoot), sessionId: fact(row, r.sessionId ? 'sessionId' : 'context.sessionId', r.sessionId ?? context.sessionId), modelProvider: fact(row, 'modelProvider', r.modelProvider), modelName: fact(row, 'modelName', r.modelName), modelParameters: parameters ? { value: parameters.preview, truncated: parameters.truncated, redacted: parameters.redacted, evidence: ref('runs', row, 'modelParameters') } : null, inferenceMode: fact(row, 'executionContext.inferenceMode', object(r.executionContext).inferenceMode) },
       inputs: { files, descriptors }, links, warnings: [], inspectionOnly: true,
     };
     if (!original) card.warnings.push('original_request_unavailable');
@@ -284,9 +288,12 @@ export function buildMemoryIndex(evidence: MemoryEvidence, sourceId: string, ext
     const brokenDependencies = stages.some(stage => array(stage.record.dependencies).some(id => !stageNodes.has(String(id))) || array(stage.record.upstreamRunIds).some(id => !eligibleFingerprint(byId.get(String(id)))));
     const finalStage = stages.find(stage => stage.record.nodeId === object(e.plan).finalNodeId);
     const finalRun = finalStage ? byId.get(String(finalStage.record.runId)) : undefined;
-    if (!materialized.length || unresolved || brokenDependencies || materialized.some(stage => !eligibleFingerprint(byId.get(String(stage.record.runId)))) || !eligibleFingerprint(finalRun)) { count('orchestration_evidence_incomplete'); continue; }
-    if (e.status === 'succeeded' && (!Object.hasOwn(finalRun.record, 'result') || finalRun.record.result === null)) { count('orchestration_result_missing'); continue; }
-    const card = makeCard(finalRun);
+    const terminalStages = materialized.filter(stage => stage.record.status === e.status && byId.get(String(stage.record.runId))?.record.status === e.status);
+    const observationStage = terminalStages.find(stage => stage === finalStage) ?? (e.status !== 'succeeded' ? terminalStages[0] : undefined);
+    const observationRun = observationStage ? byId.get(String(observationStage.record.runId)) : undefined;
+    if (!finalStage || !materialized.length || unresolved || brokenDependencies || materialized.some(stage => !eligibleFingerprint(byId.get(String(stage.record.runId)))) || !eligibleFingerprint(observationRun)) { count('orchestration_evidence_incomplete'); continue; }
+    if (e.status === 'succeeded' && (!Object.hasOwn(observationRun.record, 'result') || observationRun.record.result === null)) { count('orchestration_result_missing'); continue; }
+    const card = makeCard(observationRun);
     card.key = memoryCardKey(sourceId, 'orchestration', execution.key); card.subjectKind = 'orchestration'; card.subjectId = execution.key;
     card.execution.agentId = null; card.execution.agentConfigurationFingerprint = null;
     card.execution.contributors = materialized.map(stage => {
@@ -305,7 +312,8 @@ export function buildMemoryIndex(evidence: MemoryEvidence, sourceId: string, ext
     card.outcome.status = fact(execution, 'status', e.status, 'orchestrations')!;
     card.outcome.createdAt = fact(execution, 'createdAt', normalizedTime(e.createdAt), 'orchestrations');
     card.outcome.completedAt = fact(execution, 'completedAt', normalizedTime(e.completedAt), 'orchestrations');
-    card.links.push(...materialized.map(stage => link('stage', String(stage.record.runId), ref('stages', stage, 'runId'))), link('final-result', finalRun.key, ref('stages', finalStage!, 'runId')));
+    card.links.push(...materialized.map(stage => link('stage', String(stage.record.runId), ref('stages', stage, 'runId'))));
+    if (finalRun) card.links.push(link('final-result', finalRun.key, ref('stages', finalStage!, 'runId')));
     card.warnings = card.warnings.filter(warning => !['original_request_unavailable', 'intent_truncated'].includes(warning));
     if (Object.values(card.intent).some(value => value?.truncated)) card.warnings.push('intent_truncated');
     const roots = new Set(materialized.map(stage => byId.get(String(stage.record.runId))?.record.rootRunId));
@@ -315,7 +323,7 @@ export function buildMemoryIndex(evidence: MemoryEvidence, sourceId: string, ext
       card.scope.workspace = null;
       if (!card.warnings.includes('historical_workspace_unknown')) card.warnings.push('historical_workspace_unknown');
     }
-    card.warnings.push('orchestration_inspection_only', 'observations_cover_final_run_only');
+    card.warnings.push('orchestration_inspection_only', observationStage === finalStage ? 'observations_cover_final_run_only' : 'observations_cover_terminal_run_only');
     cards.push(card);
   }
   const gaps: Record<string, number> = {};

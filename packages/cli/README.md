@@ -735,7 +735,10 @@ child, stage, continuation, interrupted, and unfingerprinted runs do not become
 standalone search hits. Search indexes intent only, never tool output or whole
 transcripts. All cards remain inspection-only; matching fingerprints and observed
 process exits do not prove input equality or correctness. Orchestration
-observations cover its final run; other contributors have explicit links.
+observations cover its final run, or a recorded failed/cancelled contributor when
+execution stops early. Warnings identify the observation scope, and other
+contributors have explicit links. No final-result link is invented for a skipped
+final stage.
 
 Each invocation builds an in-memory index without a cache. `show` needs no
 historical profile; `--revision <source-revision>` reports a changed source.

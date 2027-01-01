@@ -29,11 +29,17 @@ bun test ./packages/trace-session/src/memory-evidence.bun.ts
 
 The SDK tests cover card eligibility, intent-only matching, scope before ranking,
 orchestration contributors, context dependencies, and bounded/redacted previews.
+They also check multipart runtime envelopes: only the goal becomes searchable,
+not input, context, or attachment fallback text. Failed/cancelled executions with
+a skipped final stage retain terminal-run evidence without a fake final-result
+link. Inference mode must come from `executionContext.inferenceMode`.
 The CLI tests create disposable SQLite history using core migrations and exercise
 the real command entry point. They check exact-scope search, explicit broadening,
 zero hits, refreshed cards, unavailable profiles, invalid arguments, and missing
-sources. An unavailable model and tool handler, a network-call trap, and a database
-hash comparison check that inspection does not execute tasks or modify the source.
+sources. Both `memory status --spec ...` and `--spec ... memory status` must reject
+the execution flag; ordinary spec commands and help still work. An unavailable
+model and tool handler, a network-call trap, and a database hash comparison check
+that inspection does not execute tasks or modify the source.
 The reader tests cover SQLite consistency, read-only enforcement, evidence
 normalization, revisions, malformed sources, and aggregate safety limits.
 
@@ -170,10 +176,14 @@ memory_cli search "timeout report" --kind orchestration
 ```
 
 Use terms from the enclosing objective. Expect contributor fingerprint maps and
-stage/final-result links, rather than a single-agent fingerprint claim. This mode
-keeps workspace scope but does not filter by the selected agent/fingerprint;
-observations cover only the final run. If no such history exists, record this
-manual case as untested; the SDK fixtures cover extraction and matching.
+stage links, rather than a single-agent fingerprint claim. This mode keeps
+workspace scope but does not filter by the selected agent/fingerprint.
+Observations cover only the final run, or one recorded failed/cancelled
+contributor for an execution that stops early. Check the scope warning and error
+evidence locator; a skipped final stage without a run must have no final-result
+link. All materialized contributors must still have valid fingerprints. If no
+such history exists, record this manual case as untested; the SDK fixtures cover
+extraction and matching.
 
 ## Interpret failures and record acceptance
 

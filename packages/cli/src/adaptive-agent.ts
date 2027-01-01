@@ -2577,7 +2577,7 @@ export function parseCliArgs(argv: string[]): ManualTestCliOptions {
     help: false,
   };
 
-  let commandSeen = false;
+  let commandSeen: ManualTestCliOptions['command'] | undefined;
   let swarmSpecified = false;
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -2590,7 +2590,7 @@ export function parseCliArgs(argv: string[]): ManualTestCliOptions {
     if (!commandSeen && isCliCommand(arg)) {
       options.command = arg;
       if (options.help) options.helpTopic = arg;
-      commandSeen = true;
+      commandSeen = arg;
       if (arg === 'spec' && argv[index + 1] && !argv[index + 1].startsWith('--')) {
         options.specPath = argv[++index];
       }
@@ -3075,7 +3075,7 @@ export function parseCliArgs(argv: string[]): ManualTestCliOptions {
     throw new Error('--context-ref is not supported with --orchestrate until stage propagation semantics are defined');
   }
 
-  if (!options.help && options.command === 'memory') validateMemoryArguments(options, argv);
+  if (!options.help && commandSeen === 'memory') validateMemoryArguments(options, argv);
 
   return options;
 }

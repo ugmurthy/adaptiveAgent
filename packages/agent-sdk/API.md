@@ -88,8 +88,11 @@ evidence locators and coverage/exclusion counts. The source ID namespaces subjec
 IDs; it is not an authorization token. Invalid/missing fingerprints, internal
 runs, children/stages/continuations, and unclosed runs cannot be standalone hits.
 Orchestration cards require fingerprinted materialized contributors and resolved
-dependency/final-result references. Evidence revisions cover content and graph
-membership, not just run timestamps.
+dependencies. Successful executions require a recorded final result; failed or
+cancelled executions may instead expose a contributor whose stage and run status
+match the execution. Observations and result evidence refer to that one run,
+with an explicit scope warning. Final-result links require a materialized final
+run. Evidence revisions cover content and graph membership, not just run timestamps.
 
 `searchMemory(index, query, scope, limit?)` filters before ranking intent keyword
 matches. `scope` supplies workspace, agent ID, current fingerprint, optional

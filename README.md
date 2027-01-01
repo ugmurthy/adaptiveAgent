@@ -749,8 +749,10 @@ transcripts. Cards retain evidence locators, native outcomes, observed errors,
 process exit codes, and input/context warnings. An exit code is not a verified
 task outcome, and a matching fingerprint does not establish equivalent inputs,
 permissions, or correctness. All cards remain inspection-only. Orchestration
-observations currently cover its final run; contributor links identify the other
-stages, and unknown descendant coverage remains visible.
+observations cover its final run, or a recorded failed/cancelled contributor when
+execution stops before the final stage. A warning identifies this limited scope;
+contributor links identify the other stages, and unknown descendant coverage
+remains visible. A final-result link appears only if that run exists.
 
 The index is rebuilt in memory on each invocation, with no persistent cache or
 runtime schema changes. `status` separates source coverage from selected-scope
