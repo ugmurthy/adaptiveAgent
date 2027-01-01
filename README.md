@@ -20,6 +20,9 @@ see [Building and releasing the CLI](RELEASING.md).
 - **Historical configuration evidence:** inspect persisted session model,
   profile, and snapshot settings with `trace-session settings session`,
   without confusing current profile files with historical configuration.
+- **Read-only memory cards:** discover similar past tasks with `memory status`,
+  `memory search`, and `memory show`, scoped to recorded agent fingerprints.
+  Inspection does not execute tasks or inject history into new runs.
 - **Lower-memory model streaming:** built-in adapters no longer retain raw
   stream chunks; generation and output repair share runtime execution policy.
 
@@ -759,6 +762,26 @@ Reader safety limits are 50,000 total records and 32 MiB of serialized evidence;
 exceeding either returns an error, never a silently partial index. Redaction is
 conservative and best-effort; review excerpts before sharing. Add `--settings`,
 `--cwd`, or `--output json|jsonl` as needed.
+
+#### Test memory inspection
+
+From the repository root, build the gateway prerequisites on a fresh checkout,
+then exercise the command against disposable SQLite history without provider
+credentials or an existing runtime database:
+
+```bash
+bun run --cwd packages/gateway-protocol build
+bun run --cwd packages/gateway-client build
+bun run --cwd packages/capability-gateway build
+bun test ./packages/cli/src/memory-command.bun.ts
+```
+
+For SDK/reader regression tests, opt-in local Postgres tests, and a manual
+`status` / `search` / `show` walkthrough against your own history, see
+[Testing read-only memory inspection](MEMORY_TESTING.md). The guide includes
+expected outputs, scope broadening, revision checks, and read-only safety checks.
+Use `bun run cli memory ...` to test this checkout; a globally installed release
+may not include the feature yet.
 
 ### Recover a session from an SDK or desktop host
 
