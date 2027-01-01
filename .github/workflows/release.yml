@@ -1,75 +1,202 @@
 name: release
+run-name: release ${{ inputs.recovery_tag || github.ref_name }} bundle ${{ inputs.bundle_sha256 }}
 
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
+    inputs:
+      bundle_sha256:
+        description: 'SHA-256 of the immutable local bundle staged on this release tag'
+        required: true
+        type: string
+      recovery_tag:
+        description: 'Optional immutable release tag to recover with updated default-branch tooling'
+        required: false
+        type: string
+      tooling_commit:
+        description: 'Required for recovery: reviewed default-branch tooling commit SHA'
+        required: false
+        type: string
+
+# Serialize releases across versions, including final npm/GitHub promotion.
+concurrency:
+  group: adaptive-agent-release
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  NPM_TRUSTED_PUBLISHING_READY: ${{ vars.NPM_TRUSTED_PUBLISHING_READY }}
+  ADAPTIVE_AGENT_BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
+  ADAPTIVE_AGENT_RELEASE_TAG: ${{ inputs.recovery_tag || github.ref_name }}
+  ADAPTIVE_AGENT_RECOVERY_TAG: ${{ inputs.recovery_tag }}
+  ADAPTIVE_AGENT_RECOVERY_BRANCH: ${{ github.event.repository.default_branch }}
+  ADAPTIVE_AGENT_RELEASE_TOOLING_COMMIT: ${{ inputs.tooling_commit }}
+  ADAPTIVE_AGENT_RELEASE_ROOT: ${{ github.workspace }}
+  RELEASE_SCRIPTS: ${{ inputs.recovery_tag && '.amp/in/orb-backup/release-tooling/scripts' || 'scripts' }}
+  # Binaries are built on the maintainer's Mac, not by a CI build.
+  NPM_CONFIG_PROVENANCE: 'false'
 
 jobs:
-  release:
-    runs-on: macos-latest
-
+  import:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      # GitHub hides draft releases from tokens without push access.
+      contents: write
+      id-token: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
         with:
-          node-version: 22
-          registry-url: https://registry.npmjs.org
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Build release-test dependencies
-        run: |
-          bun run --cwd packages/gateway-protocol build
-          bun run --cwd packages/gateway-client build
-          bun run --cwd packages/capability-gateway build
-
-      - name: Run release-critical tests
-        env:
-          HOME: ${{ runner.temp }}/adaptive-agent-test-home
-          ADAPTIVE_AGENT_HOME: ${{ runner.temp }}/adaptive-agent-test-home/.adaptiveAgent
-        run: |
-          mkdir -p "$HOME" "$ADAPTIVE_AGENT_HOME"
-          bunx --bun vitest run \
-            packages/cli/src/install/install.test.ts \
-            packages/cli/src/adaptive-agent.test.ts \
-            packages/cli/src/command-integration.test.ts \
-            packages/agent-sdk/src/index.test.ts
-
-      - name: Build release assets
-        run: ./scripts/build-release-assets.sh
-
-      - name: Smoke test macOS release asset
-        run: ./scripts/smoke-release-assets.sh
-
-      - name: Build npm packages
-        run: ./scripts/build-npm-packages.sh
-
-      - name: Smoke test npm packages
-        run: ./scripts/smoke-npm-packages.sh
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+          fetch-depth: 0
+          ref: ${{ inputs.recovery_tag || github.ref }}
+      - uses: actions/checkout@v4
+        if: inputs.recovery_tag != ''
         with:
-          files: dist/release/*
-          generate_release_notes: true
-
-      - name: Publish npm packages
+          ref: ${{ github.sha }}
+          path: .amp/in/orb-backup/release-tooling
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+      - run: npm install --global npm@11.21.0
+      - name: Check release tag and OIDC configuration
+        run: bun "$RELEASE_SCRIPTS/publish-npm-packages.ts" --check
+      - name: Import the pinned local bundle
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: bun "$RELEASE_SCRIPTS/release-bundle.ts" --import
+      - name: Retain exact artifacts before smoke tests or publishing
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: |
+            dist/release
+            dist/npm-tarballs
+          retention-days: 30
+          if-no-files-found: error
+
+  smoke:
+    needs: import
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.recovery_tag || github.ref }}
+      - uses: actions/checkout@v4
+        if: inputs.recovery_tag != ''
+        with:
+          ref: ${{ github.sha }}
+          path: .amp/in/orb-backup/release-tooling
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: dist
+      - run: bun "$RELEASE_SCRIPTS/publish-npm-packages.ts" --validate-macos
+      - run: bun "$RELEASE_SCRIPTS/smoke-release.ts"
+      - run: bun "$RELEASE_SCRIPTS/smoke-release.ts" --npm
+
+  publish:
+    needs: [import, smoke]
+    runs-on: ubuntu-24.04
+    # Allow separate shared waits for package visibility and channel propagation.
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.recovery_tag || github.ref }}
+      - uses: actions/checkout@v4
+        if: inputs.recovery_tag != ''
+        with:
+          ref: ${{ github.sha }}
+          path: .amp/in/orb-backup/release-tooling
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.16.0'
+      - run: npm install --global npm@11.21.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: dist
+      - run: bun "$RELEASE_SCRIPTS/publish-npm-packages.ts" --check
+      - run: bun "$RELEASE_SCRIPTS/publish-npm-packages.ts" --validate-macos
+      - name: Stage GitHub assets without changing latest
+        shell: bash
         run: |
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo 'NPM_TOKEN is not configured; skipping npm publish.'
-            exit 0
+          if gh release view "$ADAPTIVE_AGENT_RELEASE_TAG" >/dev/null 2>&1; then
+            draft=$(gh release view "$ADAPTIVE_AGENT_RELEASE_TAG" --json isDraft --jq .isDraft)
+          else
+            gh release create "$ADAPTIVE_AGENT_RELEASE_TAG" --verify-tag --draft --generate-notes
+            draft=true
           fi
-          ./scripts/publish-npm-packages.sh
+          # A completed release can be verified on retry, never overwritten.
+          if [[ "$draft" == true ]]; then
+            gh release upload "$ADAPTIVE_AGENT_RELEASE_TAG" dist/release/* --clobber
+          fi
+          gh release download "$ADAPTIVE_AGENT_RELEASE_TAG" --dir "$RUNNER_TEMP/staged-release" \
+            --pattern 'adaptive-agent-*' --pattern 'install.*' --pattern checksums.txt
+          cmp dist/release/checksums.txt "$RUNNER_TEMP/staged-release/checksums.txt"
+          (cd "$RUNNER_TEMP/staged-release" && sha256sum -c checksums.txt)
+      - name: Publish and verify npm before promoting the installer
+        run: bun "$RELEASE_SCRIPTS/publish-npm-packages.ts"
+      - name: Retain credential-safe npm failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-failure-diagnostics
+          path: .amp/in/orb-backup/npm-diagnostics/*.json
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: ignore
+      - name: Publish verified GitHub release
+        shell: bash
+        run: |
+          if [[ "$ADAPTIVE_AGENT_RELEASE_TAG" == *-* ]]; then
+            gh release edit "$ADAPTIVE_AGENT_RELEASE_TAG" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$ADAPTIVE_AGENT_RELEASE_TAG" --draft=false --latest
+          fi
+          test "$(gh release view "$ADAPTIVE_AGENT_RELEASE_TAG" --json isDraft --jq .isDraft)" = false
+          if [[ "$ADAPTIVE_AGENT_RELEASE_TAG" != *-* ]]; then
+            for attempt in {1..6}; do
+              latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+              [[ "$latest" == "$ADAPTIVE_AGENT_RELEASE_TAG" ]] && break
+              sleep 5
+            done
+            test "$latest" = "$ADAPTIVE_AGENT_RELEASE_TAG"
+          fi
+      - name: Verify the published Linux installer
+        shell: bash
+        run: |
+          ADAPTIVE_AGENT_INSTALL_DIR="$RUNNER_TEMP/install-check" \
+            ADAPTIVE_AGENT_VERSION="$ADAPTIVE_AGENT_RELEASE_TAG" \
+            sh "$RUNNER_TEMP/staged-release/install.sh"
+          installed=$("$RUNNER_TEMP/install-check/adaptive-agent" --version --output json | jq -r .version)
+          test "$installed" = "${ADAPTIVE_AGENT_RELEASE_TAG#v}"
+          gh release view "$ADAPTIVE_AGENT_RELEASE_TAG" --json url,isDraft,tagName

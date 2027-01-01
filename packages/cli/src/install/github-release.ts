@@ -31,7 +31,7 @@ export function compareSemver(left: string, right: string): number {
 export function resolveAssetName(versionOrTag: string, platform: NodeJS.Platform = process.platform, arch: string = process.arch): string {
   const tag = normalizeVersionTag(versionOrTag);
   if (platform === 'darwin' && arch === 'arm64') return `adaptive-agent-${tag}-darwin-arm64.tar.gz`;
-  if (platform === 'darwin' && arch === 'x64') return `adaptive-agent-${tag}-darwin-x64.tar.gz`;
+  if (platform === 'darwin' && arch === 'x64') throw new Error('Intel macOS is no longer supported; macOS requires Apple Silicon (arm64).');
   if (platform === 'linux' && arch === 'arm64') return `adaptive-agent-${tag}-linux-arm64.tar.gz`;
   if (platform === 'linux' && arch === 'x64') return `adaptive-agent-${tag}-linux-x64.tar.gz`;
   if (platform === 'win32' && arch === 'x64') return `adaptive-agent-${tag}-windows-x64.zip`;

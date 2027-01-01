@@ -38,7 +38,9 @@ authenticated capability gateway. Durable runtime semantics remain in core.
 
 ### 1. Install
 
-#### npm (macOS, Linux, and Windows)
+#### npm (macOS Apple Silicon, Linux, and Windows)
+
+Intel macOS is no longer supported. Linux supports ARM64/x64; Windows supports x64.
 
 With Node.js and npm installed, install the CLI globally so you can run it from
 any directory:

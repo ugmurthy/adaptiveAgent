@@ -59,6 +59,8 @@ export async function runUpdate(options: UpdateOptions = {}): Promise<UpdateRepo
   const repo = options.repo ?? DEFAULT_REPO;
 
   try {
+    // Reject unsupported targets before any release discovery or downloads.
+    resolveAssetName(currentVersion, platform, arch);
     const tag = await resolveReleaseTag({ repo, channel, targetVersion: options.targetVersion, fetch: options.fetch });
     const targetVersion = versionFromTag(tag);
     const assetName = resolveAssetName(tag, platform, arch);

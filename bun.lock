@@ -55,7 +55,7 @@
     },
     "packages/cli": {
       "name": "@adaptive-agent/cli",
-      "version": "0.1.0",
+      "version": "0.1.52",
       "bin": {
         "adaptive-agent": "./dist/adaptive-agent.js",
         "adaptive-agent-gaia-eval": "./dist/evaluate-gaia-jsonl.js",

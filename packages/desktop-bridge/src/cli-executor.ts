@@ -76,7 +76,9 @@ export class ProcessCliExecutor implements CliExecutor {
 }
 
 function isCompiledEntrypoint(entrypointPath: string): boolean {
-  return entrypointPath.startsWith('/$bunfs/') || import.meta.url.startsWith('file:///$bunfs/');
+  // Bun uses /$bunfs/ on Unix and B:\~BUN\root\main.js on Windows.
+  const path = entrypointPath.replaceAll('\\', '/');
+  return path.startsWith('/$bunfs/') || /^[A-Za-z]:\/~BUN\//.test(path) || import.meta.url.startsWith('file:///$bunfs/');
 }
 
 function childEnvironment(overrides: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {

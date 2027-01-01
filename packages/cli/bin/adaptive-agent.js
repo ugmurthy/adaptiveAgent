@@ -11,7 +11,6 @@ runBinary(packageName, binaryName);
 function resolvePlatformPackageName() {
   const packageName = {
     'darwin-arm64': '__DARWIN_ARM64_PACKAGE_NAME__',
-    'darwin-x64': '__DARWIN_X64_PACKAGE_NAME__',
     'linux-arm64': '__LINUX_ARM64_PACKAGE_NAME__',
     'linux-x64': '__LINUX_X64_PACKAGE_NAME__',
     'win32-x64': '__WIN32_X64_PACKAGE_NAME__',

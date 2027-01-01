@@ -1,4 +1,4 @@
-import { BUILD_INFO } from './build-info.generated.js';
+import { BUILD_INFO } from './build-info.js';
 
 export interface VersionInfo {
   name: 'adaptive-agent';
@@ -9,11 +9,10 @@ export interface VersionInfo {
   repository: string;
 }
 
-const DEFAULT_VERSION = '0.1.0';
 const DEFAULT_REPOSITORY = 'https://github.com/ugmurthy/adaptiveAgent';
 
 export function getVersionInfo(env: NodeJS.ProcessEnv = process.env): VersionInfo {
-  const version = env.ADAPTIVE_AGENT_VERSION || BUILD_INFO.version || DEFAULT_VERSION;
+  const version = env.ADAPTIVE_AGENT_VERSION || BUILD_INFO.version;
   const commit = env.ADAPTIVE_AGENT_COMMIT || BUILD_INFO.commit || undefined;
   const target = env.ADAPTIVE_AGENT_TARGET || BUILD_INFO.target || `${process.platform}-${process.arch}`;
   return {
