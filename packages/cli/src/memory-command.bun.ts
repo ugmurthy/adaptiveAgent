@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -12,7 +12,7 @@ const directories: string[] = [];
 afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 
 async function fixture() {
-  const cwd = await mkdtemp(join(tmpdir(), 'memory-cli-'));
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'memory-cli-')));
   directories.push(cwd);
   const path = join(cwd, 'runtime.sqlite');
   await writeFile(join(cwd, 'agent.settings.json'), JSON.stringify({ runtime: { mode: 'sqlite', sqlitePath: path, autoMigrate: true }, inference: { mode: 'byok' } }));
